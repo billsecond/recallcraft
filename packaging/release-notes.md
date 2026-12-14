@@ -2,6 +2,10 @@
 
 The last two days of what you heard and said, every call written down as it happens, all on your own computer.
 
+**New in 0.6.2**
+
+- **As many speakers as there are people.** One person's voice is often heard as several, so a call with two others could show *Speaker 1* to *Speaker 5*. When the meeting app shows who's on the call, RecallCraft now never keeps more voices than that: the closest-sounding are made one, with their lines (and a name, if one had it). Voices you named differently are never made one. Teams doesn't show who's talking, so on a group call you name each voice once, with the buttons for the people Teams showed.
+
 **New in 0.6.1**
 
 - **Your own video isn't someone else.** Teams calls your own video "Myself video, *your name*"; 0.6 took that for another person on the call, so on a one-to-one call the other side's voices stayed *Them* and *Speaker 2*. Now it's known as you, and the other person's name goes on their side of the transcript.
