@@ -321,16 +321,28 @@ fn said(name: &str) -> Option<Said> {
     }
     // "Jane Doe, Speaking, Video on", "John Smith (Guest), Muted", and with the name as many
     // workplaces show it, "Doe, Jane, Organizer, Muted".
-    let parts: Vec<&str> = name.split(',').map(str::trim).filter(|p| !p.is_empty()).take(16).collect();
+    let mut parts: Vec<&str> = name.split(',').map(str::trim).filter(|p| !p.is_empty()).take(16).collect();
+    // The owner's own tile says so before the name: "Myself video, Jane Doe, Muted".
+    let mut own_tile = false;
+    while parts.first().is_some_and(|p| OWN_FIRST.contains(&p.to_lowercase().as_str())) {
+        parts.remove(0);
+        own_tile = true;
+    }
     let is_mark = |p: &str| {
         let p = p.to_lowercase();
         let p = p.trim_end_matches('.');
         SPEAKING.contains(&p) || STATUS.contains(&p) || p.starts_with("muted") || p.starts_with("unmuted")
     };
-    // The name is what comes before the first mark: one part, or "Last, First".
+    // The name is what comes before the first mark: one part, or "Last, First" (a family name of
+    // capitalised words, "van" and the like aside; a first name of one or two words).
     let k = parts.iter().position(|p| is_mark(p)).unwrap_or(parts.len());
     let two_part_name = k == 2
-        && parts.first().is_some_and(|p| p.split_whitespace().count() <= 3)
+        && parts.first().is_some_and(|p| {
+            let words: Vec<&str> = p.split_whitespace().collect();
+            words.len() <= 3
+                && words.iter().any(|w| w.chars().next().is_some_and(char::is_uppercase))
+                && words.iter().all(|w| w.chars().next().is_some_and(char::is_uppercase) || PARTICLES.contains(&w.to_lowercase().as_str()))
+        })
         && parts.get(1).and_then(|p| person_name(p)).is_some_and(|p| p.split_whitespace().count() <= 2);
     let head = match k {
         1 => parts.first().map(|p| (*p).to_string())?,
@@ -338,8 +350,8 @@ fn said(name: &str) -> Option<Said> {
         _ => return None,
     };
     let (core, mark) = bracket(&head);
-    let mut s = Said::default();
-    let mut participant = false;
+    let mut s = Said { own: own_tile, ..Said::default() };
+    let mut participant = own_tile;
     for m in mark.iter().map(String::as_str).chain(bracket(core).1.as_deref()) {
         participant |= STATUS.contains(&m) || m == "you";
         s.own |= m == "you" || m == "me";
@@ -361,6 +373,12 @@ fn said(name: &str) -> Option<Said> {
     s.person = person_name(&head)?;
     Some(s)
 }
+
+/// What an owner's own tile says before their name.
+const OWN_FIRST: &[&str] = &["myself video", "myself", "my video", "your video", "self view", "self-view", "you", "me"];
+
+/// The small words of family names ("van Beethoven"), not capitalised.
+const PARTICLES: &[&str] = &["van", "von", "de", "der", "den", "da", "di", "du", "del", "della", "dos", "das", "la", "le", "bin", "al", "ter"];
 
 /// Whether a short text is a time a caption or a message was shown at ("10:32 AM", "Just now").
 fn time_like(text: &str) -> bool {
@@ -635,6 +653,22 @@ mod tests {
         assert_eq!(s.people, vec!["Doe, Jane", "Smith, John", "Daugherty, William", "Lee, Ann"]);
         assert_eq!(s.own, vec!["Daugherty, William"]);
         assert_eq!(person_name("Jane, John, Bob"), None, "a list isn't a name");
+    }
+
+    #[test]
+    fn the_owner_s_own_tile_is_the_owner() {
+        // As Teams shows the owner's own video: never "Myself video, …" as someone on the call.
+        let window = [
+            el(5, "Group", "Myself video, William Daugherty, Muted"),
+            el(5, "Group", "Myself video, William Daugherty"),
+            el(5, "Group", "Sunil MShah, Muted"),
+            // A family name has capitalised words: "Screen share, Jane Doe" isn't "Last, First".
+            el(5, "Group", "Screen share, Jane Doe, Muted"),
+            el(5, "Group", "Van der Berg, Anna, Muted"),
+        ];
+        let s = read(&window);
+        assert_eq!(s.people, vec!["William Daugherty", "Sunil MShah", "Van der Berg, Anna"]);
+        assert_eq!(s.own, vec!["William Daugherty"]);
     }
 
     #[test]
