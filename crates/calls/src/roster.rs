@@ -285,8 +285,39 @@ pub fn person_name(text: &str) -> Option<String> {
     if NOT_PEOPLE.contains(&low.as_str()) || STATUS.contains(&low.as_str()) || SPEAKING.contains(&low.as_str()) {
         return None;
     }
+    // "Live Caption, Caption Settings": the app's words, whatever their shape.
+    if low.split([' ', ',']).any(|w| APP_WORDS.contains(&w)) {
+        return None;
+    }
     Some(t.to_string())
 }
+
+/// Words no one's name has, that the app's controls do.
+const APP_WORDS: &[&str] = &["caption", "captions", "subtitle", "subtitles", "settings", "feedback", "transcript", "transcription"];
+
+/// Controls: never a caption, nor whose it is.
+const CONTROLS: &[&str] = &[
+    "Button",
+    "MenuItem",
+    "CheckBox",
+    "SplitButton",
+    "Hyperlink",
+    "ToolTip",
+    "RadioButton",
+    "TabItem",
+    "Menu",
+    "MenuBar",
+    "ComboBox",
+    "Edit",
+    "ToolBar",
+    "Slider",
+    "ScrollBar",
+    "Thumb",
+    "Separator",
+    "ProgressBar",
+    "Spinner",
+    "TitleBar",
+];
 
 /// What one element's name says: the person, whether they're speaking, whether it's the owner,
 /// and whether it describes a participant at all.
@@ -397,23 +428,7 @@ fn captions_area(kind: &str, low: &str) -> Option<bool> {
     if !(low.contains("caption") || low.contains("subtitle")) || low.chars().count() > 40 {
         return None;
     }
-    const CONTROLS: &[&str] = &[
-        "Button",
-        "MenuItem",
-        "CheckBox",
-        "SplitButton",
-        "Hyperlink",
-        "ToolTip",
-        "RadioButton",
-        "TabItem",
-        "Menu",
-        "MenuBar",
-        "ComboBox",
-        "Edit",
-        "Image",
-        "ToolBar",
-    ];
-    if CONTROLS.contains(&kind) {
+    if CONTROLS.contains(&kind) || kind == "Image" {
         return None;
     }
     // "Turn on live captions", "Captions are on", "Caption settings": about them, not them.
@@ -461,7 +476,8 @@ pub fn read(elements: &[Element]) -> Seen {
             continue;
         }
         if in_captions.is_some() {
-            if name.is_empty() || time_like(&name) {
+            // The captions' own controls (their height, settings, feedback) aren't captions.
+            if name.is_empty() || time_like(&name) || CONTROLS.contains(&e.kind.as_str()) {
                 continue;
             }
             // An author, then what they said; or "Author: what they said" in one. The author's
@@ -767,6 +783,56 @@ mod tests {
         assert_eq!(s.own, vec!["Alex Morgan"]);
         assert!(s.speaking.is_empty());
         assert!(s.captions.is_empty(), "{:?}", s.captions);
+    }
+
+    #[test]
+    fn teams_live_captions_and_their_controls() {
+        // As Teams laid out its live captions on a real call (names made up): the captions'
+        // height, feedback and settings are controls, never people or what was said.
+        let window = [
+            el(0, "Window", "Priya Raman | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(17, "Image", "Transcription started by Alex Morgan."),
+            el(17, "Button", "Captions"),
+            el(19, "Text", "Transcription has started"),
+            el(19, "Button", "Transcription has started Started by You. Let everyone know they're being included. Link Privacy policy . Close"),
+            el(20, "Text", "Started by You. Let everyone know they're being included. "),
+            el(20, "Image", "Myself video, Alex Morgan, Unmuted, video is on, Fill frame, Has context menu"),
+            el(23, "MenuItem", "Priya Raman, video is on, Context menu is available"),
+            el(29, "Text", "Priya Raman"),
+            el(16, "Group", "Live Captions"),
+            el(17, "Slider", "Caption window height"),
+            el(17, "Group", ""),
+            el(18, "Group", ""),
+            el(19, "Group", ""),
+            el(20, "Group", ""),
+            el(20, "Group", ""),
+            el(21, "Text", "Alex Morgan"),
+            el(21, "Text", "Give me one second."),
+            el(20, "Group", ""),
+            el(20, "Group", ""),
+            el(21, "Text", "Priya Raman"),
+            el(21, "Text", "Sounds good, try the settings."),
+            el(17, "Group", ""),
+            el(18, "Group", ""),
+            el(19, "Button", "Give live captions feedback Thumb up"),
+            el(19, "Button", "Live Caption, Caption Settings"),
+            el(19, "Button", "Live Caption, Open captions in new window"),
+            el(18, "Button", "Hide live captions"),
+            el(16, "Group", ""),
+            el(22, "MenuItem", "Transcribing"),
+        ];
+        let s = read(&window);
+        assert_eq!(
+            s.captions,
+            vec![
+                ("Alex Morgan".to_string(), "Give me one second.".to_string()),
+                ("Priya Raman".to_string(), "Sounds good, try the settings.".to_string())
+            ]
+        );
+        assert_eq!(s.people, vec!["Alex Morgan", "Priya Raman"]);
+        assert_eq!(s.own, vec!["Alex Morgan"]);
+        assert_eq!(person_name("Live Caption, Caption Settings"), None);
+        assert_eq!(person_name("Caption window height"), None);
     }
 
     #[test]
