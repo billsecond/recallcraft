@@ -2,6 +2,10 @@
 
 The last two days of what you heard and said, every call written down as it happens, all on your own computer.
 
+**New in 0.6.3**
+
+- **Teams' live captions name who said what.** Turn on **Captions** in the Teams call's bar, and RecallCraft takes the speaker of each new caption as who's talking, so the voices on a group call are named after them. 0.6 took the captions' own buttons (their height, settings and feedback) for people and could miss a line.
+
 **New in 0.6.2**
 
 - **As many speakers as there are people.** One person's voice is often heard as several, so a call with two others could show *Speaker 1* to *Speaker 5*. When the meeting app shows who's on the call, RecallCraft now never keeps more voices than that: the closest-sounding are made one, with their lines (and a name, if one had it). Voices you named differently are never made one. Teams doesn't show who's talking, so on a group call you name each voice once, with the buttons for the people Teams showed.
