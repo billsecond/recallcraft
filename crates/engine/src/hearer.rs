@@ -6,7 +6,8 @@
 //!
 //! - the microphone's utterances that were the speakers (the others heard again) aren't heard;
 //! - the computer's are told apart by voice ([`VoiceBook`]), and a voice the owner named on an
-//!   earlier call is named again ([`crate::known`]);
+//!   earlier call is named again ([`crate::known`]); when there are more voices than the meeting
+//!   app shows people, the closest are made one, and their lines go with them;
 //! - a line of yours whose words are the others' at the same time is their echo, and goes.
 //!
 //! The worker is let go when there's been no call for a while (its memory goes with it), and
@@ -17,7 +18,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use recallcraft_model::{Line, Speaker, Stream, time};
+use recallcraft_model::{Call, Line, Speaker, Stream, time};
 use recallcraft_speech::echo;
 use recallcraft_speech::pack::Packed;
 use recallcraft_speech::vad::Utterance;
@@ -395,6 +396,34 @@ fn hear_some(
             }
             let _ = calls.save(&c);
         }
+        // More voices than the meeting app shows people: the closest are the same person.
+        if st.book.len() > 1
+            && let Some(mut c) = calls.load(&call_id)
+        {
+            let most = c.people.len().min(usize::from(voices::MAX_VOICES));
+            let mut merged: Vec<(u8, u8)> = Vec::new();
+            while most >= 1 && st.book.len() > most {
+                let Some((keep, gone)) = st.book.merge_closest(|k, g| may_merge(&c, k, g)) else { break };
+                merge_names(&mut c, keep, gone);
+                merged.push((keep, gone));
+            }
+            if !merged.is_empty() {
+                log::info!("{} voices on {call_id} were the same as others: the app shows {most} people", merged.len());
+                if let Err(e) = calls.save(&c) {
+                    log::warn!("the call {call_id}: {e}");
+                }
+                let mut all = calls.lines(&call_id);
+                if merge_lines(&mut all, &merged)
+                    && let Err(e) = calls.replace_lines(&call_id, &all)
+                {
+                    log::warn!("the transcript of {call_id}: {e}");
+                }
+                merge_lines(st.lines.make_contiguous(), &merged);
+                st.named.retain(|n| !merged.iter().any(|(_, g)| g == n));
+                st.voices_saved = Instant::now();
+                save_voices(calls, &call_id, &st.book);
+            }
+        }
         if st.voices_saved.elapsed() > Duration::from_secs(20) {
             st.voices_saved = Instant::now();
             save_voices(calls, &call_id, &st.book);
@@ -402,11 +431,48 @@ fn hear_some(
     }
 }
 
+/// Whether two voices may be one person's: not when they were given different names.
+fn may_merge(call: &Call, keep: u8, gone: u8) -> bool {
+    let name = |n: u8| call.names.get(&Speaker::Voice(n).key()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    match (name(keep), name(gone)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// The name of a voice that went into another goes with it, if that one had none.
+fn merge_names(call: &mut Call, keep: u8, gone: u8) {
+    let (k, g) = (Speaker::Voice(keep).key(), Speaker::Voice(gone).key());
+    if let Some(name) = call.names.remove(&g)
+        && !call.names.contains_key(&k)
+    {
+        if call.named_by_app.contains(&g) {
+            call.named_by_app.insert(k.clone());
+        }
+        call.names.insert(k, name);
+    }
+    call.named_by_app.remove(&g);
+}
+
+/// The lines of voices that went into others are theirs; whether any changed.
+fn merge_lines(lines: &mut [Line], merged: &[(u8, u8)]) -> bool {
+    let mut changed = false;
+    for l in lines.iter_mut() {
+        for (keep, gone) in merged {
+            if l.speaker == Speaker::Voice(*gone) {
+                l.speaker = Speaker::Voice(*keep);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
 
-    use recallcraft_model::{Call, Settings};
+    use recallcraft_model::Settings;
 
     use super::*;
 
@@ -471,5 +537,38 @@ mod tests {
         assert_eq!(lines[0].start_ms, t0 + 500);
         assert_eq!((lines[1].speaker, lines[1].start_ms), (Speaker::Others, t0 + 5000));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn voices_made_one_take_their_lines_and_names() {
+        let line = |s: Speaker, at: u64| Line { start_ms: at, end_ms: at + 1000, speaker: s, text: "hi".into() };
+        let mut call = Call::default();
+        // Different names: two people, whatever their voices.
+        call.set_name(Speaker::Voice(1), "Jane Doe");
+        call.set_name(Speaker::Voice(2), "John Smith");
+        assert!(!may_merge(&call, 1, 2));
+        call.set_name(Speaker::Voice(2), " jane doe ");
+        assert!(may_merge(&call, 1, 2));
+        assert!(may_merge(&call, 1, 3), "one named, one not");
+        assert!(may_merge(&call, 3, 4), "neither named");
+        // A name the app gave goes with its voice into one that had none.
+        call.names.clear();
+        call.set_name(Speaker::Voice(4), "Ann Lee");
+        call.named_by_app.insert(Speaker::Voice(4).key());
+        merge_names(&mut call, 2, 4);
+        assert_eq!(call.speaker_name(Speaker::Voice(2), ""), "Ann Lee");
+        assert!(call.named_by_app.contains(&Speaker::Voice(2).key()));
+        assert!(!call.names.contains_key(&Speaker::Voice(4).key()) && !call.named_by_app.contains(&Speaker::Voice(4).key()));
+        // Not over a name the one kept already has.
+        call.set_name(Speaker::Voice(5), "Bob Ray");
+        merge_names(&mut call, 2, 5);
+        assert_eq!(call.speaker_name(Speaker::Voice(2), ""), "Ann Lee");
+        assert!(!call.names.contains_key(&Speaker::Voice(5).key()));
+        // Lines: 3 into 2, then 2 into 1.
+        let mut lines = vec![line(Speaker::Me, 0), line(Speaker::Voice(3), 1000), line(Speaker::Voice(2), 2000), line(Speaker::Others, 3000)];
+        assert!(merge_lines(&mut lines, &[(2, 3), (1, 2)]));
+        let who: Vec<Speaker> = lines.iter().map(|l| l.speaker).collect();
+        assert_eq!(who, vec![Speaker::Me, Speaker::Voice(1), Speaker::Voice(1), Speaker::Others]);
+        assert!(!merge_lines(&mut lines, &[(1, 4)]), "nothing to change");
     }
 }
