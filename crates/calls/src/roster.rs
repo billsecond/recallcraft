@@ -718,6 +718,58 @@ mod tests {
     }
 
     #[test]
+    fn a_group_call_with_the_people_pane_open() {
+        // As Teams laid out a real group call (names made up): tiles with no status, the
+        // owner's own video, and the People pane listing everyone, the owner first.
+        let window = [
+            el(0, "Window", "Sam Lee, Dana Fox | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(17, "Group", "Shared content view"),
+            el(23, "MenuItem", "Sam Lee, Context menu is available"),
+            el(31, "Text", "Sam Lee"),
+            el(23, "MenuItem", "Dana Fox, Context menu is available"),
+            el(31, "Text", "Dana Fox"),
+            el(20, "Slider", "Resize top gallery"),
+            el(21, "Image", "Myself video, Alex Morgan, Unmuted, Has context menu"),
+            el(16, "Group", "Participants"),
+            el(18, "Text", "Participants"),
+            el(18, "Button", "Close participants pane"),
+            el(19, "Edit", "Type a name"),
+            el(18, "Tree", "Attendees"),
+            el(20, "TreeItem", "Currently in this call, 3 total Mute all"),
+            el(21, "Group", "Currently in this call, 3 total"),
+            el(22, "Text", "Currently in this call (3)"),
+            el(19, "TreeItem", "Alex Morgan, Organizer, Unmuted"),
+            el(20, "Group", "Alex Morgan, Organizer, Unmuted"),
+            el(21, "Text", "Alex Morgan"),
+            el(21, "Text", "Organizer"),
+            el(21, "Image", "Unmuted"),
+            el(19, "TreeItem", "Sam Lee, Unmuted"),
+            el(20, "Group", "Sam Lee, Unmuted"),
+            el(21, "Text", "Sam Lee"),
+            el(21, "Image", "Unmuted"),
+            el(19, "TreeItem", "Dana Fox, Unmuted"),
+            el(20, "Group", "Dana Fox, Unmuted"),
+            el(21, "Text", "Dana Fox"),
+            el(21, "Image", "Unmuted"),
+            // The chat beside it: first names, and a message naming everyone.
+            el(0, "Window", "Chat | Sam Lee, Dana Fox +1 | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(26, "ListItem", "Sam In a call"),
+            el(29, "Text", "Sam"),
+            el(26, "Text", ","),
+            el(19, "Button", "Add people and agents, 3 participants"),
+            el(21, "Text", "Alex Morgan added Dana Fox and Sam Lee to the chat."),
+            el(24, "Button", "Dana Fox"),
+            el(22, "Text", "10:39 AM - You started a Meeting."),
+            el(24, "Text", "You started a meeting."),
+        ];
+        let s = read(&window);
+        assert_eq!(s.people, vec!["Alex Morgan", "Sam Lee", "Dana Fox"]);
+        assert_eq!(s.own, vec!["Alex Morgan"]);
+        assert!(s.speaking.is_empty());
+        assert!(s.captions.is_empty(), "{:?}", s.captions);
+    }
+
+    #[test]
     fn pictures_name_their_person() {
         assert_eq!(person_name("Profile picture of Jane Doe").as_deref(), Some("Jane Doe"));
         assert_eq!(person_name("Jane Doe's video").as_deref(), Some("Jane Doe"));
