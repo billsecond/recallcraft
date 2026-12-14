@@ -173,7 +173,8 @@ pub struct Updates {
     after_call: bool,
     /// The notice to show (held back during a call), and the window showing it.
     notice: Option<Notice>,
-    notice_window: Option<Child>,
+    /// The notice's window, and the notice it was started for.
+    notice_window: Option<(Child, u64)>,
     next_id: u64,
     written: Option<Shared>,
     /// The helper waits for RecallCraft to close (a portable copy): the service quits now.
@@ -450,16 +451,15 @@ impl Updates {
     }
 
     /// The notice's window: started when there's a notice and no call, closed (by the notice
-    /// going from [`state_file`]) during a call and shown again after it.
+    /// going from [`state_file`]) during a call and shown again after it. A window closes too
+    /// when another notice takes its place, which is then shown.
     fn keep_notice(&mut self, in_call: bool) {
-        if let Some(c) = self.notice_window.as_mut()
+        if let Some((c, shown)) = self.notice_window.as_mut()
             && !matches!(c.try_wait(), Ok(None))
         {
+            let shown = *shown;
             self.notice_window = None;
-            // Closed by the owner, or its time ran out; one held back during a call comes again.
-            if !in_call {
-                self.notice = None;
-            }
+            closed(&mut self.notice, shown, in_call);
         }
         if self.notice.is_none() || in_call || self.notice_window.is_some() || self.quit {
             return;
@@ -467,8 +467,9 @@ impl Updates {
         // Written first: the window reads it as it starts.
         self.write(in_call);
         let Ok(exe) = std::env::current_exe() else { return };
+        let id = self.notice.as_ref().map_or(0, |n| n.id);
         match Command::new(exe).arg("--notice").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(c) => self.notice_window = Some(c),
+            Ok(c) => self.notice_window = Some((c, id)),
             Err(e) => {
                 log::warn!("showing the update notice: {e}");
                 self.notice = None;
@@ -584,16 +585,42 @@ impl Updates {
     pub fn shut_down(&mut self) {
         self.notice = None;
         self.write(false);
-        if let Some(mut c) = self.notice_window.take() {
+        if let Some((mut c, _)) = self.notice_window.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
     }
 }
 
+/// The notice window that showed notice `shown` has closed: closed by the owner, or its time ran
+/// out, that notice goes; one held back during a call comes again after it, and a notice that
+/// took its place (the window closes when the notice changes) is shown next.
+fn closed(notice: &mut Option<Notice>, shown: u64, in_call: bool) {
+    if !in_call && notice.as_ref().is_some_and(|n| n.id == shown) {
+        *notice = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_that_takes_another_s_place_is_shown() {
+        let n = |id| Some(Notice { id, ..Notice::default() });
+        // Closed by the owner: it goes.
+        let mut notice = n(4);
+        closed(&mut notice, 4, false);
+        assert_eq!(notice, None);
+        // Another took its place (Update now's "Installing…", a check's answer): it stays.
+        let mut notice = n(5);
+        closed(&mut notice, 4, false);
+        assert_eq!(notice, n(5));
+        // During a call: held back for after it.
+        let mut notice = n(4);
+        closed(&mut notice, 4, true);
+        assert_eq!(notice, n(4));
+    }
 
     #[test]
     fn the_tray_says_what_a_waiting_update_does() {
