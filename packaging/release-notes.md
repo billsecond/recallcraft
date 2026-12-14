@@ -2,6 +2,10 @@
 
 The last two days of what you heard and said, every call written down as it happens, all on your own computer.
 
+**New in 0.6.1**
+
+- **Your own video isn't someone else.** Teams calls your own video "Myself video, *your name*"; 0.6 took that for another person on the call, so on a one-to-one call the other side's voices stayed *Them* and *Speaker 2*. Now it's known as you, and the other person's name goes on their side of the transcript.
+
 **New in 0.6**
 
 - **A waveform to look into before you listen.** A call's page and Everything have a waveform of the sound: you above, the others below, a ruler of time, and the transcript's lines (or the calls) under it. Scroll on it to zoom in and out, drag to move along, and click exactly where you want to listen from; hover to see what was said there. Zoomed in to a few seconds it shows the sound itself. While it plays, it follows along. The strip above it and the minute grid on Everything now take the waveform there instead of playing from the start of the block (double-click a minute to play it straight away).
@@ -22,7 +26,7 @@ The last two days of what you heard and said, every call written down as it happ
 - **Names from the meeting app.** During a call, RecallCraft reads the meeting app's window the way a screen reader does. It sees who's on the call, who the app shows speaking, and who said each line in the app's live captions. A voice whose lines keep coming while the app shows the same person speaking is named after them, so *Speaker 2* becomes *Jane Doe*. A name you gave is never replaced. The call's page lists who the app showed in the meeting, and search finds calls by those names. Turning on the app's live captions helps. Turn it off in Settings › Calls.
 - **`recallcraft-cli call-window`**, run during a call, shows what the meeting app's window tells RecallCraft. It's for when names don't appear.
 
-**Coming from 0.3, 0.4 or 0.5:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.6 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
+**Coming from 0.3, 0.4, 0.5 or 0.6:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.6 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
 
 **New in 0.3**
 
