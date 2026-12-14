@@ -1,6 +1,8 @@
 //! Everything heard in the last hours: an hour a row, a cell a minute (you in the top half, the
-//! computer's sound in the bottom half), calls marked under it. Click a minute to play from there;
-//! export any hour. Hours with nothing heard are left out.
+//! computer's sound in the bottom half), calls marked under it. Above them, a waveform to zoom
+//! into: click a minute to see it there, then click the waveform to play from exactly that moment
+//! (double-click a minute to play it straight away). Export any hour. Hours with nothing heard are
+//! left out.
 
 use std::time::{Duration, Instant};
 
@@ -9,6 +11,7 @@ use recallcraft_audio::playback::Player;
 use recallcraft_model::{Call, Settings, Speaker, Stream, time};
 use recallcraft_store::ring::{RingReader, SILENT_DB};
 
+use super::waveform::{self, Labels, Span, Wave};
 use super::{Action, style};
 
 #[derive(Default)]
@@ -18,7 +21,12 @@ pub struct State {
     from_ms: u64,
     at: Option<Instant>,
     hours: u32,
+    wave: Wave,
 }
+
+/// How much the waveform shows when it opens, and around a minute clicked.
+const OPENING_SPAN: u64 = 10 * MINUTE;
+const AROUND_MINUTE: u64 = 15_000;
 
 const HOUR: u64 = 3_600_000;
 const MINUTE: u64 = 60_000;
@@ -41,16 +49,51 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, reader: &mut RingReader, settings
         st.at = Some(Instant::now());
     }
     ui.heading(format!("Everything heard in the last {} hours", settings.keep_audio_hours));
-    ui.label(RichText::new("Each row is an hour and each cell a minute: you above, the computer's sound below, calls marked in amber. Click a minute to play from there.").weak());
-    let pos = player.filter(|p| p.is_playing()).map(|p| p.position_us() / 1000);
-    if let Some(p) = pos {
-        ui.horizontal(|ui| {
-            if ui.button("⏹ Stop").clicked() {
+    ui.label(
+        RichText::new(
+            "Each row is an hour and each cell a minute: you above, the computer's sound below, calls marked in amber. Click a minute to see it in the \
+             waveform, then click the waveform where you want to listen from (double-click a minute to play it at once).",
+        )
+        .weak(),
+    );
+    let playing = player.is_some_and(Player::is_playing);
+    let pos = player.map(|p| p.position_us() / 1000);
+    ui.horizontal(|ui| {
+        if let Some(p) = pos {
+            if ui.button(if playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
+                out.push(Action::Toggle);
+            }
+            if ui.button("⏹ Stop").on_hover_text("Stop listening").clicked() {
                 out.push(Action::Stop);
             }
-            ui.label(format!("Playing {} {}", time::local_date(p), time::local_time(p)));
-        });
+            ui.label(format!("{} {} {}", if playing { "Playing" } else { "Paused at" }, time::local_date(p), time::local_time_s(p)));
+        }
+    });
+
+    // The waveform, of the last hours, opening on the last minutes.
+    if !st.wave.is_set() {
+        st.wave.focus(now.saturating_sub(OPENING_SPAN), OPENING_SPAN);
     }
+    let spans: Vec<Span> = calls
+        .iter()
+        .filter(|c| c.end_or(now) > st.from_ms)
+        .map(|c| Span { from_ms: c.started_ms, to_ms: c.end_or(now), color: style::AMBER, label: c.display_title() })
+        .collect();
+    let you = if settings.your_name.trim().is_empty() { "You" } else { settings.your_name.trim() };
+    let shown = waveform::Shown {
+        bounds: (st.from_ms.min(now.saturating_sub(MINUTE)), now),
+        live: true,
+        at: pos,
+        playing,
+        spans: &spans,
+        labels: Labels::Clock,
+        you,
+        them: "Computer",
+    };
+    if let Some(t) = waveform::show(ui, &mut st.wave, reader, &shown) {
+        out.push(Action::Play { at_ms: t, end_ms: None, live: now.saturating_sub(t) < 5 * MINUTE });
+    }
+    let visible = st.wave.visible();
     ui.add_space(6.0);
     let hours = st.minutes.len().div_ceil(60);
     egui::ScrollArea::vertical().id_salt("everything").auto_shrink([false, false]).show(ui, |ui| {
@@ -105,6 +148,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, reader: &mut RingReader, settings
                         style::AMBER,
                     );
                 }
+                // The waveform's part of this hour.
+                if let Some((a, b)) = visible.filter(|(a, b)| *a < hour_ms + HOUR && *b > hour_ms) {
+                    let x_of = |t: u64| rect.left() + (t.clamp(hour_ms, hour_ms + HOUR) - hour_ms) as f32 / HOUR as f32 * rect.width();
+                    let r = egui::Rect::from_min_max(egui::pos2(x_of(a), rect.top()), egui::pos2(x_of(b).max(x_of(a) + 3.0), rect.bottom()));
+                    p.rect_filled(r, 3.0, ui.visuals().selection.bg_fill.gamma_multiply(0.2));
+                    p.rect_stroke(r, 3.0, egui::Stroke::new(1.5, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
+                }
                 if let Some(t) = pos.filter(|t| (hour_ms..hour_ms + HOUR).contains(t)) {
                     let x = rect.left() + (t - hour_ms) as f32 / HOUR as f32 * rect.width();
                     p.line_segment(
@@ -118,11 +168,13 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, reader: &mut RingReader, settings
                     let call = calls.iter().find(|c| c.overlaps(t, t + 1, 0, now)).map(|c| format!(" · {}", c.display_title())).unwrap_or_default();
                     resp.clone().on_hover_text_at_pointer(format!("{}{call}", time::local_time_s(t)));
                 }
-                if resp.clicked()
-                    && let Some(p) = resp.interact_pointer_pos()
-                {
+                if let Some(p) = resp.interact_pointer_pos() {
                     let t = at(p.x) / MINUTE * MINUTE;
-                    out.push(Action::Play { at_ms: t, end_ms: None, live: now.saturating_sub(t) < 5 * MINUTE });
+                    if resp.double_clicked() {
+                        out.push(Action::Play { at_ms: t, end_ms: None, live: now.saturating_sub(t) < 5 * MINUTE });
+                    } else if resp.clicked() {
+                        st.wave.focus(t.saturating_sub(AROUND_MINUTE), MINUTE + 2 * AROUND_MINUTE);
+                    }
                 }
                 if ui.small_button("Export…").on_hover_text("Export this hour").clicked() {
                     let end = (hour_ms + HOUR).min(now);

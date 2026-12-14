@@ -1,6 +1,7 @@
-//! A call: its title and who was on it (each can be renamed), its sound (play, skip, speed, the
-//! activity of each side along the call to click into), and its transcript, the line being
-//! played marked and kept in view. During a call, lines appear a few seconds after they're said.
+//! A call: its title and who was on it (each can be renamed, or named from who the meeting app
+//! showed), its sound (play, skip, speed, an overview of each side along the call, and a waveform
+//! to zoom into and play from the exact moment), and its transcript, the line being played marked
+//! and kept in view. During a call, lines appear a few seconds after they're said.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use recallcraft_model::{Call, Line, Settings, Speaker, Stream, TranscriptFormat,
 use recallcraft_store::calls::CallStore;
 use recallcraft_store::ring::{RingReader, SILENT_DB};
 
+use super::waveform::{self, Labels, Span, Wave};
 use super::{Action, Page, style};
 
 pub struct CallView {
@@ -28,6 +30,7 @@ pub struct CallView {
     activity_at: Option<Instant>,
     scrolled_to: Option<usize>,
     mix: Mix,
+    wave: Wave,
 }
 
 impl CallView {
@@ -47,6 +50,7 @@ impl CallView {
             activity_at: None,
             scrolled_to: None,
             mix: Mix::default(),
+            wave: Wave::default(),
         })
     }
 
@@ -74,6 +78,7 @@ impl CallView {
         on_disk.title = self.call.title.clone();
         on_disk.titled_by_owner = self.call.titled_by_owner;
         on_disk.names = self.call.names.clone();
+        on_disk.named_by_app = self.call.named_by_app.clone();
         on_disk.keep = self.call.keep;
         self.call = on_disk;
         calls.save(&self.call).err().map(|e| Action::Note(format!("Couldn't save: {e}")))
@@ -183,36 +188,55 @@ pub fn show(
     if !v.call.people.is_empty() {
         let shown: Vec<&str> = v.call.people.iter().take(30).map(String::as_str).collect();
         let more = v.call.people.len().saturating_sub(shown.len());
-        let list = if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") };
+        let list = if more > 0 { format!("{} and {more} more", shown.join(" · ")) } else { shown.join(" · ") };
         let app = if v.call.app.trim().is_empty() { "the app" } else { v.call.app.trim() };
         ui.label(RichText::new(format!("In the meeting, as {app} showed it: {list}")).small().weak());
     }
     let mut done_renaming = false;
     if let Some((s, text)) = v.rename.as_mut() {
         let s = *s;
+        let mut chosen: Option<String> = None;
         ui.horizontal(|ui| {
             ui.label(format!("Name for {}:", v.call.speaker_name(s, &settings.your_name)));
             let r = ui.add(TextEdit::singleline(text).desired_width(220.0).hint_text("Their name"));
             r.request_focus();
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if ui.button("Save").clicked() || enter {
-                let name = text.trim().to_string();
-                if s == Speaker::Me {
-                    *settings = prefs::update(|x| x.your_name = name.clone());
-                } else {
-                    v.call.set_name(s, &name);
-                    if let (Speaker::Voice(n), false) = (s, name.is_empty())
-                        && let Some(dir) = calls.dir(&v.call.id)
-                    {
-                        recallcraft_engine::known::learn_from_call(settings_dir, &dir, n, &name);
-                    }
-                }
-                done_renaming = true;
+                chosen = Some(text.trim().to_string());
             }
             if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                 done_renaming = true;
             }
         });
+        // The people the meeting app showed, to pick from with a click.
+        if s != Speaker::Me && !v.call.people.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let app = if v.call.app.trim().is_empty() { "the app" } else { v.call.app.trim() };
+                ui.label(RichText::new(format!("In {app}:")).small().weak());
+                for p in v.call.people.iter().take(40) {
+                    let taken = v.call.names.values().any(|n| n.eq_ignore_ascii_case(p));
+                    let b = ui.small_button(if taken { RichText::new(p).weak() } else { RichText::new(p) });
+                    if b.on_hover_text(if taken { "Already given to someone on this call" } else { "Name them this" }).clicked() {
+                        chosen = Some(p.clone());
+                    }
+                }
+            });
+        }
+        if let Some(name) = chosen {
+            if s == Speaker::Me {
+                *settings = prefs::update(|x| x.your_name = name.clone());
+            } else {
+                v.call.set_name(s, &name);
+                // The owner's name for them: the meeting app's never replaces it.
+                v.call.named_by_app.remove(&s.key());
+                if let (Speaker::Voice(n), false) = (s, name.is_empty())
+                    && let Some(dir) = calls.dir(&v.call.id)
+                {
+                    recallcraft_engine::known::learn_from_call(settings_dir, &dir, n, &name);
+                }
+            }
+            done_renaming = true;
+        }
     }
     if done_renaming {
         v.rename = None;
@@ -232,7 +256,7 @@ pub fn show(
         if ui.button(if playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
             out.push(if pos.is_some() { Action::Toggle } else { play_from(start) });
         }
-        if pos.is_some() && ui.button("⏹ Stop").clicked() {
+        if player.is_some() && ui.button("⏹ Stop").on_hover_text("Stop listening").clicked() {
             out.push(Action::Stop);
         }
         if ui.button("15 s ⏩").clicked() {
@@ -270,8 +294,9 @@ pub fn show(
         }
     });
 
-    // Activity along the call: you above the line, them below; click or drag to go there.
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click_and_drag());
+    // Activity along the whole call, you above the line, them below: the waveform's part of it is
+    // marked; click or drag to look there.
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
     let buckets = (rect.width() / 3.0).clamp(40.0, 600.0) as usize;
     let fresh = v.activity_at.is_some_and(|t| t.elapsed() < Duration::from_secs(if live { 3 } else { 600 }));
     if !fresh || v.activity_for != (start, if live { 0 } else { end }, buckets) {
@@ -303,16 +328,50 @@ pub fn show(
         }
     }
     let span = end.saturating_sub(start).max(1) as f32;
-    let px = rect.left() + (at - start) as f32 / span * rect.width();
-    painter.line_segment([egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())], egui::Stroke::new(2.0, ui.visuals().strong_text_color()));
+    let x_of = |t: u64| rect.left() + (t.clamp(start, end) - start) as f32 / span * rect.width();
+    if let Some((a, b)) = v.wave.visible() {
+        let shown = egui::Rect::from_min_max(egui::pos2(x_of(a), rect.top()), egui::pos2(x_of(b).max(x_of(a) + 3.0), rect.bottom()));
+        painter.rect_filled(shown, 4.0, ui.visuals().selection.bg_fill.gamma_multiply(0.25));
+        painter.rect_stroke(shown, 4.0, egui::Stroke::new(1.5, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
+    }
+    if pos.is_some() {
+        let px = x_of(at);
+        painter.line_segment([egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())], egui::Stroke::new(2.0, ui.visuals().strong_text_color()));
+    }
     let to_time = |x: f32| start + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) * span) as u64;
     if let Some(p) = resp.hover_pos() {
-        resp.clone().on_hover_text_at_pointer(time::clock(to_time(p.x) - start));
+        resp.clone().on_hover_text_at_pointer(format!("{} · click to look here in the waveform", time::clock(to_time(p.x) - start)));
     }
-    if (resp.clicked() || resp.drag_stopped())
+    if (resp.clicked() || resp.dragged())
         && let Some(p) = resp.interact_pointer_pos()
     {
-        let t = to_time(p.x);
+        v.wave.center_on(to_time(p.x));
+    }
+    ui.add_space(4.0);
+
+    // The waveform: zoom in on the part that matters, then click exactly where to listen.
+    let you = v.call.speaker_name(Speaker::Me, &settings.your_name);
+    let spans: Vec<Span> = v
+        .lines
+        .iter()
+        .map(|l| Span {
+            from_ms: l.start_ms,
+            to_ms: l.end_ms.max(l.start_ms + 300),
+            color: style::speaker(l.speaker, dark).gamma_multiply(0.85),
+            label: format!("{}: {}", v.call.speaker_name(l.speaker, &settings.your_name), recallcraft_model::call::clip(&l.text, 160)),
+        })
+        .collect();
+    let shown = waveform::Shown {
+        bounds: (start, end.max(start + 1000)),
+        live,
+        at: pos.map(|p| p.clamp(start, end)),
+        playing,
+        spans: &spans,
+        labels: Labels::Since(start),
+        you: &you,
+        them: "Them",
+    };
+    if let Some(t) = waveform::show(ui, &mut v.wave, reader, &shown) {
         out.push(if playing { Action::Seek(t) } else { play_from(t) });
     }
     ui.add_space(6.0);
@@ -357,10 +416,16 @@ pub fn show(
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.clicked() {
                     out.push(play_from(l.start_ms));
+                    v.wave.center_on(l.start_ms);
+                    v.wave.follow = true;
                 }
                 r.context_menu(|ui| {
                     if ui.button("Play from here").clicked() {
                         out.push(play_from(l.start_ms));
+                        ui.close();
+                    }
+                    if ui.button("Show in the waveform").clicked() {
+                        v.wave.focus(l.start_ms.saturating_sub(2_000), l.end_ms.saturating_sub(l.start_ms) + 4_000);
                         ui.close();
                     }
                     if ui.button("Copy this line").clicked() {

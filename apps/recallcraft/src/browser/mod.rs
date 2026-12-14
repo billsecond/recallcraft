@@ -14,6 +14,7 @@ pub mod notice;
 pub mod replay_bar;
 mod settings_page;
 mod style;
+mod waveform;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -528,6 +529,34 @@ impl Browser {
         out
     }
 
+    /// What's playing, on every page, with Pause and Stop: listening can always be stopped.
+    fn player_bar(&self, ui: &mut egui::Ui) -> Vec<Action> {
+        let mut out = Vec::new();
+        let Some(p) = &self.player else { return out };
+        let playing = p.is_playing();
+        let at = p.position_us() / 1000;
+        let now = time::now_ms();
+        ui.horizontal(|ui| {
+            if ui.button(if playing { "⏸ Pause" } else { "▶ Play" }).on_hover_text("Space").clicked() {
+                out.push(Action::Toggle);
+            }
+            if ui.button("⏹ Stop").on_hover_text("Stop listening").clicked() {
+                out.push(Action::Stop);
+            }
+            let call = self.list.iter().find(|c| c.overlaps(at, at + 1, 0, now));
+            let what = match call {
+                Some(c) => format!("{} · {}", c.display_title(), time::clock(at.saturating_sub(c.started_ms))),
+                None => format!("{} {}", time::local_date(at), time::local_time_s(at)),
+            };
+            ui.label(egui::RichText::new(if playing { "Playing" } else { "Paused" }).strong());
+            ui.label(what);
+            if (p.speed() - 1.0).abs() > 0.01 {
+                ui.label(egui::RichText::new(format!("{}×", p.speed())).weak());
+            }
+        });
+        out
+    }
+
     fn call_list(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut out = Vec::new();
         let now = time::now_ms();
@@ -668,6 +697,17 @@ impl eframe::App for Browser {
             actions.extend(self.top_bar(ui));
             ui.add_space(2.0);
         });
+        if self.player.is_some() {
+            egui::Panel::bottom("player").show(ui, |ui| {
+                ui.add_space(3.0);
+                actions.extend(self.player_bar(ui));
+                ui.add_space(3.0);
+            });
+        }
+        // Space plays and pauses, unless something is being typed or a button has the focus.
+        if self.player.is_some() && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+            actions.push(Action::Toggle);
+        }
         egui::Panel::left("calls").resizable(true).default_size(300.0).min_size(220.0).show(ui, |ui| {
             ui.add_space(4.0);
             actions.extend(self.call_list(ui));

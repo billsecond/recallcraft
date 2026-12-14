@@ -127,15 +127,29 @@ pub fn own_names(titles: &[String]) -> Vec<String> {
     out
 }
 
-/// Whether a name is the owner's (`your_name` from the settings, or one of [`own_names`]).
-pub fn is_own(name: &str, your_name: &str, own: &[String]) -> bool {
+/// A name in lower case, first name first: "Doe, Jane" is "jane doe".
+pub fn first_last(name: &str) -> String {
     let n = name.trim().to_lowercase();
+    match n.split_once(',') {
+        Some((last, first)) if !first.trim().is_empty() && !first.contains(',') => format!("{} {}", first.trim(), last.trim()),
+        _ => n,
+    }
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Whether a name is the owner's (`your_name` from the settings, or one of [`own_names`]), as
+/// "Jane Doe" or "Doe, Jane".
+pub fn is_own(name: &str, your_name: &str, own: &[String]) -> bool {
+    let n = first_last(name);
     let first = n.split_whitespace().next().unwrap_or_default().to_string();
     !n.is_empty()
-        && ((!your_name.trim().is_empty() && n == your_name.trim().to_lowercase())
+        && ((!your_name.trim().is_empty() && n == first_last(your_name))
             || own
                 .iter()
-                .any(|o| *o == n || (o.split_whitespace().count() > 1 && o.starts_with(&format!("{first} ")) && n.split_whitespace().count() == 1)))
+                .map(|o| first_last(o))
+                .any(|o| o == n || (o.split_whitespace().count() > 1 && o.starts_with(&format!("{first} ")) && n.split_whitespace().count() == 1)))
 }
 
 /// The meeting's title: of the app's windows during the call (`during`), the best of those that
@@ -308,6 +322,12 @@ mod tests {
         assert!(is_own("William", "", &own), "the owner's first name alone");
         assert!(is_own("Bill", "Bill", &[]), "the name in the settings");
         assert!(!is_own("Kat Jones", "Bill", &own));
+        assert!(is_own("Daugherty, William", "", &own), "the name as a workplace shows it");
+        assert!(is_own("Jones, Kat", "Kat Jones", &[]));
+        assert!(!is_own("Jones, Kat", "William Daugherty", &own));
+        assert_eq!(first_last("  Doe,   Jane "), "jane doe");
+        assert_eq!(first_last("Jane Doe"), "jane doe");
+        assert_eq!(first_last("Doe,"), "doe,");
         let mine = "William Daugherty | Microsoft Teams".to_string();
         assert_eq!(
             pick(std::slice::from_ref(&account), &[mine, call], "").as_deref(),

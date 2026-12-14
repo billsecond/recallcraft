@@ -31,6 +31,12 @@
 - [x] Names from the meeting app itself (first version): the participants, who it shows speaking
       and the live captions' speakers through UI Automation, matched to the voices by time; to
       be tuned against real Teams, Zoom and Meet calls (`recallcraft-cli call-window`)
+- [x] Names from the meeting app, second pass: "Last, First" names kept whole, names on pictures
+      and doubled caption authors read right, the app's names put right as more of the call is
+      seen (the owner's never), a one-to-one call's other person named, and the people the app
+      showed offered when naming a voice
+- [x] A waveform to zoom into (scroll to zoom, drag to move, click to play from that moment),
+      the sound itself when zoomed in; on a call and on everything heard; Stop on every page
 - [ ] The meeting app's names tuned on real calls: each app's own words for speaking, its
       captions' layout, and languages other than English
 - [ ] Encryption at rest (Windows' data protection for the user), keys per file

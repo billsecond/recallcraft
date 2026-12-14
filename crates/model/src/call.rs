@@ -5,7 +5,7 @@
 //! (kept as long as the call is); the call adds when, which app, a title, and the names given to
 //! who spoke. Times are milliseconds since 1970 (UTC).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,10 @@ pub struct Call {
     pub titled_by_owner: bool,
     /// Who the meeting app's window showed on the call (the owner left out).
     pub people: Vec<String>,
+    /// The names in `names` (by [`Speaker::key`]) that came from the meeting app rather than the
+    /// owner: they're put right as more of the call is seen; the owner's never are.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub named_by_app: BTreeSet<String>,
 }
 
 /// The most window titles remembered for a call.
@@ -153,6 +157,8 @@ impl Call {
         self.app_exe = clip(&self.app_exe, MAX_NAME);
         self.title = clip(&self.title, MAX_NAME * 2);
         self.names = self.names.into_iter().filter(|(k, _)| Speaker::from_key(k).is_some()).map(|(k, v)| (k, clip(&v, MAX_NAME))).collect();
+        let names = &self.names;
+        self.named_by_app.retain(|k| names.contains_key(k));
         self.windows.truncate(MAX_WINDOWS);
         self.people.truncate(MAX_PEOPLE);
         for p in &mut self.people {

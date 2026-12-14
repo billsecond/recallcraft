@@ -201,10 +201,55 @@ fn bracket(s: &str) -> (&str, Option<String>) {
     (t, None)
 }
 
+/// What apps say around a name on a picture or a video: "Profile picture of Jane Doe", "Jane
+/// Doe's video".
+const AROUND_NAME: &[&str] = &[
+    "profile picture of ",
+    "profile picture for ",
+    "profile picture, ",
+    "picture of ",
+    "photo of ",
+    "avatar of ",
+    "avatar for ",
+    "avatar, ",
+    "video of ",
+    "video from ",
+    "video tile of ",
+    "video tile for ",
+    "tile of ",
+    "tile for ",
+];
+const AFTER_NAME: &[&str] = &["'s video", "\u{2019}s video", "'s profile picture", "\u{2019}s profile picture", " profile picture", " avatar"];
+
+/// The name itself, from "Profile picture of Jane Doe" or "Jane Doe's video".
+fn unwrapped(t: &str) -> &str {
+    let low = t.to_lowercase();
+    // Only ASCII words are cut, so the lengths of the lower-case text are the text's.
+    if low.len() != t.len() {
+        return t;
+    }
+    let mut t = t;
+    for p in AROUND_NAME {
+        if low.starts_with(p) {
+            t = t.get(p.len()..).unwrap_or(t);
+            break;
+        }
+    }
+    let low = t.to_lowercase();
+    for s in AFTER_NAME {
+        if low.ends_with(s) && low.len() == t.len() {
+            t = t.get(..t.len() - s.len()).unwrap_or(t);
+            break;
+        }
+    }
+    t.trim()
+}
+
 /// The person a short text names, without what's bracketed after it; None for anything that
-/// doesn't look like a name (a sentence, a button, a number, an address).
+/// doesn't look like a name (a sentence, a button, a number, an address). "Doe, Jane" (as many
+/// workplaces show names) is a name.
 pub fn person_name(text: &str) -> Option<String> {
-    let mut t = plain(text);
+    let mut t = unwrapped(&plain(text)).to_string();
     // "Jane Doe (Guest) (You)": every bracket at the end goes.
     for _ in 0..3 {
         let (before, inner) = bracket(&t);
@@ -219,6 +264,10 @@ pub fn person_name(text: &str) -> Option<String> {
         return None;
     }
     if t.chars().any(|c| c.is_ascii_digit() || matches!(c, '@' | ':' | '/' | '\\' | '?' | '!' | '#' | '|' | '"' | '“' | '”')) {
+        return None;
+    }
+    // "Doe, Jane" is a name; "Jane, John, Bob" is a list.
+    if t.matches(',').count() > 1 {
         return None;
     }
     if t.ends_with('.') && !(words.len() > 1 && words.last().is_some_and(|w| w.chars().count() <= 3)) {
@@ -270,17 +319,32 @@ fn said(name: &str) -> Option<Said> {
             return person_name(who).map(|person| Said { person, speaking: true, own: false });
         }
     }
-    // "Jane Doe, Speaking, Video on", "John Smith (Guest), Muted".
-    let mut parts = name.split(',').map(str::trim).filter(|p| !p.is_empty());
-    let head = parts.next()?;
-    let (core, mark) = bracket(head);
+    // "Jane Doe, Speaking, Video on", "John Smith (Guest), Muted", and with the name as many
+    // workplaces show it, "Doe, Jane, Organizer, Muted".
+    let parts: Vec<&str> = name.split(',').map(str::trim).filter(|p| !p.is_empty()).take(16).collect();
+    let is_mark = |p: &str| {
+        let p = p.to_lowercase();
+        let p = p.trim_end_matches('.');
+        SPEAKING.contains(&p) || STATUS.contains(&p) || p.starts_with("muted") || p.starts_with("unmuted")
+    };
+    // The name is what comes before the first mark: one part, or "Last, First".
+    let k = parts.iter().position(|p| is_mark(p)).unwrap_or(parts.len());
+    let two_part_name = k == 2
+        && parts.first().is_some_and(|p| p.split_whitespace().count() <= 3)
+        && parts.get(1).and_then(|p| person_name(p)).is_some_and(|p| p.split_whitespace().count() <= 2);
+    let head = match k {
+        1 => parts.first().map(|p| (*p).to_string())?,
+        2 if two_part_name => parts.get(..2)?.join(", "),
+        _ => return None,
+    };
+    let (core, mark) = bracket(&head);
     let mut s = Said::default();
     let mut participant = false;
     for m in mark.iter().map(String::as_str).chain(bracket(core).1.as_deref()) {
         participant |= STATUS.contains(&m) || m == "you";
         s.own |= m == "you" || m == "me";
     }
-    for p in parts {
+    for p in parts.iter().skip(k) {
         let p = p.to_lowercase();
         let p = p.trim_end_matches('.');
         if SPEAKING.contains(&p) {
@@ -294,8 +358,52 @@ fn said(name: &str) -> Option<Said> {
     if !participant {
         return None;
     }
-    s.person = person_name(head)?;
+    s.person = person_name(&head)?;
     Some(s)
+}
+
+/// Whether a short text is a time a caption or a message was shown at ("10:32 AM", "Just now").
+fn time_like(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    if matches!(low.as_str(), "now" | "just now" | "a moment ago") {
+        return true;
+    }
+    low.chars().count() <= 12
+        && low.chars().any(|c| c.is_ascii_digit())
+        && low.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ' ' | 'a' | 'p' | 'm'))
+}
+
+/// Whether an element is the captions' area (not a control for them): Some(true) when it's a
+/// heading over the area rather than the area itself.
+fn captions_area(kind: &str, low: &str) -> Option<bool> {
+    if !(low.contains("caption") || low.contains("subtitle")) || low.chars().count() > 40 {
+        return None;
+    }
+    const CONTROLS: &[&str] = &[
+        "Button",
+        "MenuItem",
+        "CheckBox",
+        "SplitButton",
+        "Hyperlink",
+        "ToolTip",
+        "RadioButton",
+        "TabItem",
+        "Menu",
+        "MenuBar",
+        "ComboBox",
+        "Edit",
+        "Image",
+        "ToolBar",
+    ];
+    if CONTROLS.contains(&kind) {
+        return None;
+    }
+    // "Turn on live captions", "Captions are on", "Caption settings": about them, not them.
+    const ABOUT: &[&str] = &["turn ", "show", "hide", "start", "stop", "setting", "language", "style", " on", " off", " are ", " is "];
+    if ABOUT.iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    Some(matches!(kind, "Text" | "Header" | "HeaderItem"))
 }
 
 /// "Jane Doe: what she said", as some apps' captions are.
@@ -327,20 +435,25 @@ pub fn read(elements: &[Element]) -> Seen {
         let name = plain(&e.name);
         let low = name.to_lowercase();
         if in_captions.is_none()
-            && (low.contains("caption") || low.contains("subtitle"))
-            && !matches!(e.kind.as_str(), "Button" | "MenuItem" | "CheckBox")
+            && let Some(heading) = captions_area(&e.kind, &low)
         {
-            // The captions' area: what's inside it is captions, not tiles.
-            in_captions = Some(e.depth);
+            // The captions' area: what's inside it is captions, not tiles. A heading's area is
+            // what's beside it, under its parent.
+            in_captions = Some(if heading { e.depth.saturating_sub(1) } else { e.depth });
             continue;
         }
         if in_captions.is_some() {
-            if name.is_empty() {
+            if name.is_empty() || time_like(&name) {
                 continue;
             }
-            // An author, then what they said; or "Author: what they said" in one.
+            // An author, then what they said; or "Author: what they said" in one. The author's
+            // name may come twice (their picture, then their name).
             if let Some(who) = author.take() {
-                seen.captions.push((who, name));
+                if person_name(&name).is_some_and(|n| n.eq_ignore_ascii_case(&who)) {
+                    author = Some(who);
+                } else {
+                    seen.captions.push((who, name));
+                }
             } else if let Some(c) = caption_line(&name) {
                 seen.captions.push(c);
             } else if let Some(who) = person_name(&name) {
@@ -504,6 +617,63 @@ mod tests {
         );
         assert_eq!(s.people, vec!["Jane Doe", "John Smith"]);
         assert!(s.speaking.is_empty(), "captions alone don't say who's speaking now");
+    }
+
+    #[test]
+    fn workplace_names_are_whole() {
+        // "Last, First", as many workplaces' directories show names: not just "Doe".
+        let window = [
+            el(5, "Group", "Doe, Jane, Organizer, Speaking"),
+            el(5, "Group", "Smith, John (Contoso), Muted, Video off"),
+            el(5, "Group", "Daugherty, William (You), Unmuted"),
+            el(5, "Group", "Lee, Ann, Muted"),
+            // A message that starts with a name and has a status word in it isn't a tile.
+            el(7, "Text", "Jane, John, can you hear me, muted"),
+        ];
+        let s = read(&window);
+        assert_eq!(s.speaking, vec!["Doe, Jane"]);
+        assert_eq!(s.people, vec!["Doe, Jane", "Smith, John", "Daugherty, William", "Lee, Ann"]);
+        assert_eq!(s.own, vec!["Daugherty, William"]);
+        assert_eq!(person_name("Jane, John, Bob"), None, "a list isn't a name");
+    }
+
+    #[test]
+    fn pictures_name_their_person() {
+        assert_eq!(person_name("Profile picture of Jane Doe").as_deref(), Some("Jane Doe"));
+        assert_eq!(person_name("Jane Doe's video").as_deref(), Some("Jane Doe"));
+        assert_eq!(person_name("Avatar of Doe, Jane").as_deref(), Some("Doe, Jane"));
+    }
+
+    #[test]
+    fn captions_keep_their_authors_in_step() {
+        // Each caption: the author's picture, their name again, the time, what they said; short
+        // replies that look like names ("Sounds good") are what was said, not people.
+        let window = [
+            el(0, "Window", "Weekly sync | Microsoft Teams"),
+            el(2, "Button", "Turn on live captions"),
+            el(2, "Text", "Captions are on"),
+            el(3, "Group", "Jane Doe, Muted"),
+            el(2, "Group", "Live captions"),
+            el(3, "ListItem", ""),
+            el(4, "Image", "Profile picture of Jane Doe"),
+            el(4, "Text", "Jane Doe"),
+            el(4, "Text", "10:32 AM"),
+            el(4, "Text", "Sounds good"),
+            el(3, "ListItem", ""),
+            el(4, "Image", "Smith, John"),
+            el(4, "Text", "Smith, John"),
+            el(4, "Text", "Let's ship it on Monday"),
+            el(2, "Button", "Leave"),
+        ];
+        let s = read(&window);
+        assert_eq!(
+            s.captions,
+            vec![("Jane Doe".to_string(), "Sounds good".to_string()), ("Smith, John".to_string(), "Let's ship it on Monday".to_string())]
+        );
+        assert_eq!(s.people, vec!["Jane Doe", "Smith, John"], "the tile outside the captions is still read");
+        // A heading over the captions marks what's beside it.
+        let headed = [el(2, "Group", ""), el(3, "Text", "Live Captions"), el(3, "Text", "Ann Lee"), el(3, "Text", "Hello all"), el(2, "Group", "")];
+        assert_eq!(read(&headed).captions, vec![("Ann Lee".to_string(), "Hello all".to_string())]);
     }
 
     #[test]

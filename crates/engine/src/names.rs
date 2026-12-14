@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use recallcraft_calls::roster::{self, Stretch, Timeline};
 use recallcraft_calls::{probe, titles, uia};
-use recallcraft_model::{Line, Speaker, Spoken, time};
+use recallcraft_model::{Call, Line, Speaker, Spoken, time};
 use recallcraft_store::Layout;
 use recallcraft_store::calls::CallStore;
 
@@ -52,6 +52,7 @@ struct Current {
     people: Vec<String>,
     saved_at: Instant,
     transcript_len: u64,
+    your_name: String,
 }
 
 fn stretches(s: Vec<Stretch>) -> Vec<Spoken> {
@@ -95,6 +96,7 @@ pub fn run(shared: &Shared, layout: &Layout, rx: Receiver<ToNames>) {
                         people: Vec::new(),
                         saved_at: Instant::now(),
                         transcript_len: 0,
+                        your_name: String::new(),
                     });
                 }
                 ToNames::Ended => {
@@ -143,8 +145,11 @@ pub fn run(shared: &Shared, layout: &Layout, rx: Receiver<ToNames>) {
             c.last_caption = newest;
         }
         c.captions.observe(now.saturating_sub(CAPTION_LAG_MS), &caption_speaker, poll_ms);
+        // The owner may be known only now: they were never one of the others.
+        c.people.retain(|p| !is_own(p));
+        c.your_name.clone_from(&settings.your_name);
         for p in &seen.people {
-            if !is_own(p) && !c.people.contains(p) && c.people.len() < 200 {
+            if !is_own(p) && !c.people.iter().any(|q| q.eq_ignore_ascii_case(p)) && c.people.len() < 200 {
                 c.people.push(p.clone());
             }
         }
@@ -174,19 +179,28 @@ fn save(calls: &CallStore, c: &mut Current, now: u64, separate: bool) {
         let mut spoken = calls.speaking(&c.id);
         spoken.extend(stretches(c.tiles.open(now)));
         spoken.extend(stretches(c.captions.open(now)));
-        voices_named(&calls.lines(&c.id), &spoken, separate)
+        let lines = calls.lines(&c.id);
+        let mut named = voices_named(&lines, &spoken, separate);
+        // Only one other person on the call: every voice of the others' is theirs.
+        for (speaker, name) in one_to_one(&lines, &c.people) {
+            if !named.iter().any(|(s, _)| *s == speaker) {
+                named.push((speaker, name));
+            }
+        }
+        named
     } else {
         Vec::new()
     };
     let Some(mut call) = calls.load(&c.id) else { return };
     let before = call.clone();
+    let is_own = |n: &str| titles::is_own(n, &c.your_name, &c.own);
+    call.people.retain(|p| !is_own(p));
     for p in &c.people {
         call.saw_person(p);
     }
     for (speaker, name) in named {
-        if !call.names.contains_key(&speaker.key()) {
+        if rename(&mut call, speaker, &name) {
             log::info!("a voice on {} is named from {}", c.id, c.app_exe);
-            call.set_name(speaker, &name);
         }
     }
     if call != before
@@ -211,6 +225,35 @@ fn finish(calls: &CallStore, mut c: Current, poll: Duration, separate: bool) {
     if !c.people.is_empty() {
         log::info!("{} people seen on {}", c.people.len(), c.id);
     }
+}
+
+/// Names a speaker from the meeting app, unless the owner named them (or a voice known from
+/// before did): a name the app gave earlier is put right as more of the call is seen. Whether it
+/// changed.
+fn rename(call: &mut Call, speaker: Speaker, name: &str) -> bool {
+    let key = speaker.key();
+    let given = call.names.get(&key);
+    if given.is_some_and(|n| n == name) || (given.is_some() && !call.named_by_app.contains(&key)) {
+        return false;
+    }
+    call.set_name(speaker, name);
+    call.named_by_app.insert(key);
+    true
+}
+
+/// When the meeting app showed just one other person, every voice of the others' that has said
+/// something is theirs (an app's roster can miss someone, so it takes two lines).
+pub fn one_to_one(lines: &[Line], people: &[String]) -> Vec<(Speaker, String)> {
+    let [person] = people else { return Vec::new() };
+    let mut count: BTreeMap<String, (Speaker, u32)> = BTreeMap::new();
+    for l in lines.iter().filter(|l| !l.speaker.is_me()) {
+        count.entry(l.speaker.key()).or_insert((l.speaker, 0)).1 += 1;
+    }
+    // More voices than one person's voice is ever split into: more people than the app showed.
+    if count.values().filter(|(s, _)| matches!(s, Speaker::Voice(_))).count() > 2 {
+        return Vec::new();
+    }
+    count.into_values().filter(|(_, n)| *n >= 2).map(|(s, _)| (s, person.clone())).collect()
 }
 
 /// The share of a line that has to fall in someone's stretches for it to count for them.
@@ -328,5 +371,48 @@ mod tests {
         assert!(voices_named(&lines, &[], true).is_empty());
         let odd = [spoke("Jane Doe", 9_000, 1_000)];
         assert!(voices_named(&lines, &odd, true).is_empty());
+    }
+
+    #[test]
+    fn the_app_s_names_are_put_right_and_the_owner_s_kept() {
+        let mut call = Call::default();
+        // Named from the app early, on little: put right later.
+        assert!(rename(&mut call, Speaker::Voice(1), "Jane Doe"));
+        assert!(!rename(&mut call, Speaker::Voice(1), "Jane Doe"), "the same name changes nothing");
+        assert!(rename(&mut call, Speaker::Voice(1), "John Smith"));
+        assert_eq!(call.speaker_name(Speaker::Voice(1), ""), "John Smith");
+        // The owner's name is never replaced.
+        call.set_name(Speaker::Voice(2), "Ann");
+        assert!(!rename(&mut call, Speaker::Voice(2), "Jane Doe"));
+        assert_eq!(call.speaker_name(Speaker::Voice(2), ""), "Ann");
+        // Nor is one the owner gave after the app's (the window takes it out of the app's).
+        call.set_name(Speaker::Voice(1), "Johnny");
+        call.named_by_app.remove(&Speaker::Voice(1).key());
+        assert!(!rename(&mut call, Speaker::Voice(1), "John Smith"));
+        // A file's list of the app's names only keeps names there are.
+        call.named_by_app.insert("v9".to_string());
+        assert!(!call.checked().named_by_app.contains("v9"));
+    }
+
+    #[test]
+    fn one_other_person_is_every_voice_of_the_others() {
+        let jane = vec!["Jane Doe".to_string()];
+        let lines = [
+            line(Speaker::Voice(1), 1_000, 4_000),
+            line(Speaker::Me, 4_000, 6_000),
+            line(Speaker::Voice(1), 7_000, 9_000),
+            line(Speaker::Voice(2), 10_000, 12_000),
+            line(Speaker::Voice(2), 13_000, 15_000),
+            // Once only: too little to say.
+            line(Speaker::Others, 16_000, 17_000),
+        ];
+        assert_eq!(one_to_one(&lines, &jane), vec![(Speaker::Voice(1), "Jane Doe".to_string()), (Speaker::Voice(2), "Jane Doe".to_string())]);
+        // Two people shown, or none: nobody is named this way.
+        assert!(one_to_one(&lines, &["Jane Doe".to_string(), "John Smith".to_string()]).is_empty());
+        assert!(one_to_one(&lines, &[]).is_empty());
+        // Three voices: more people than the app showed.
+        let mut more = lines.to_vec();
+        more.extend([line(Speaker::Voice(3), 20_000, 22_000), line(Speaker::Voice(3), 23_000, 25_000)]);
+        assert!(one_to_one(&more, &jane).is_empty());
     }
 }
