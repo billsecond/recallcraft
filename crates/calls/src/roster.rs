@@ -661,14 +661,60 @@ mod tests {
         let window = [
             el(5, "Group", "Myself video, William Daugherty, Muted"),
             el(5, "Group", "Myself video, William Daugherty"),
-            el(5, "Group", "Sunil MShah, Muted"),
+            el(5, "Group", "Ravi KMehta, Muted"),
             // A family name has capitalised words: "Screen share, Jane Doe" isn't "Last, First".
             el(5, "Group", "Screen share, Jane Doe, Muted"),
             el(5, "Group", "Van der Berg, Anna, Muted"),
         ];
         let s = read(&window);
-        assert_eq!(s.people, vec!["William Daugherty", "Sunil MShah", "Van der Berg, Anna"]);
+        assert_eq!(s.people, vec!["William Daugherty", "Ravi KMehta", "Van der Berg, Anna"]);
         assert_eq!(s.own, vec!["William Daugherty"]);
+    }
+
+    #[test]
+    fn a_one_to_one_call_with_its_chat_window_open() {
+        // As Teams laid out a real call (names made up): the owner's own video a picture, the
+        // other person in the strip beside shared content; and Teams' chat window, also open,
+        // full of names that are nobody on this call.
+        let window = [
+            el(0, "Window", "Priya Raman | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(16, "Text", "Elapsed time 01:03"),
+            el(17, "Group", "Shared content view"),
+            el(20, "Image", "Myself video, Alex Morgan, Unmuted, video is on, Fill frame, Has context menu"),
+            el(20, "Menu", ""),
+            el(23, "MenuItem", "Priya Raman, video is on, Context menu is available"),
+            el(29, "Text", "Priya Raman"),
+            el(0, "Window", "Chat | Priya Raman | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(16, "Button", "Your profile, status In a call for alex@contoso.com in contoso.com "),
+            el(17, "Image", "Profile picture of Alex Morgan."),
+            el(18, "TreeItem", "Chat Sam Lee In a call"),
+            el(22, "Text", "Sam Lee"),
+            el(18, "TreeItem", "Chat Dana Fox External unfamiliar Has pinned messages Busy"),
+            el(22, "Text", "Dana Fox"),
+            el(18, "TreeItem", "Group chat Sam Lee, +8 Has external participants"),
+            el(22, "Text", "Sam Lee, +8"),
+            el(22, "Text", "Ana, Ben, Cal, +3"),
+            el(26, "ListItem", "Priya Raman In a call"),
+            el(29, "Text", "Priya Raman"),
+            el(25, "Text", "ok by Priya Raman"),
+            el(28, "Text", "Priya Raman"),
+            el(26, "Text", "Wednesday, December 9, 2026 1:00 PM."),
+            el(28, "Group", "Begin quote, Alex Morgan, 12/9/2026 3:35 PM, (having the box), End quote"),
+            el(29, "Button", "Opens card for Alex Morgan"),
+            el(30, "Button", "Alex Morgan"),
+            el(25, "Text", "Priya Raman started recording."),
+            el(
+                25,
+                "Text",
+                "Recording has been saved to Priya Raman's OneDrive, Call with Priya Raman, Friday, December 11, 2026 11:19 AM - 11:24 AM, link to view recap",
+            ),
+            el(27, "Button", "1 Like reaction."),
+        ];
+        let s = read(&window);
+        assert_eq!(s.people, vec!["Alex Morgan", "Priya Raman"]);
+        assert_eq!(s.own, vec!["Alex Morgan"]);
+        assert!(s.speaking.is_empty());
+        assert!(s.captions.is_empty(), "{:?}", s.captions);
     }
 
     #[test]
