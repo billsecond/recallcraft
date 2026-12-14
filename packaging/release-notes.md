@@ -1,6 +1,13 @@
-## RecallCraft 0.5
+## RecallCraft 0.6
 
 The last two days of what you heard and said, every call written down as it happens, all on your own computer.
+
+**New in 0.6**
+
+- **A waveform to look into before you listen.** A call's page and Everything have a waveform of the sound: you above, the others below, a ruler of time, and the transcript's lines (or the calls) under it. Scroll on it to zoom in and out, drag to move along, and click exactly where you want to listen from; hover to see what was said there. Zoomed in to a few seconds it shows the sound itself. While it plays, it follows along. The strip above it and the minute grid on Everything now take the waveform there instead of playing from the start of the block (double-click a minute to play it straight away).
+- **Stop, wherever you are.** While something plays, a bar at the bottom of the window has Pause and Stop, on every page. Space plays and pauses.
+- **Better names from Teams.** Names shown as "Doe, Jane" are kept whole (and yours is known as you), names on pictures are read, and captions keep each line with the right person. A name the meeting app gave early is put right as more of the call is seen (yours never is), the other person on a one-to-one call names their side, and naming a voice offers the people the app showed, one click each.
+- **Update notices that don't vanish.** A notice that took another's place (Installing…, or the answer to Check for Updates) could disappear before it was seen; it's shown now.
 
 **New in 0.5**
 
@@ -15,7 +22,7 @@ The last two days of what you heard and said, every call written down as it happ
 - **Names from the meeting app.** During a call, RecallCraft reads the meeting app's window the way a screen reader does. It sees who's on the call, who the app shows speaking, and who said each line in the app's live captions. A voice whose lines keep coming while the app shows the same person speaking is named after them, so *Speaker 2* becomes *Jane Doe*. A name you gave is never replaced. The call's page lists who the app showed in the meeting, and search finds calls by those names. Turning on the app's live captions helps. Turn it off in Settings › Calls.
 - **`recallcraft-cli call-window`**, run during a call, shows what the meeting app's window tells RecallCraft. It's for when names don't appear.
 
-**Coming from 0.3 or 0.4:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.5 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
+**Coming from 0.3, 0.4 or 0.5:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.6 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
 
 **New in 0.3**
 
