@@ -8,7 +8,9 @@
 //! - **speaking**: the people the window marks as speaking just now;
 //! - **people**: everyone it names as on the call;
 //! - **captions**: the captions on screen, each with who said it;
-//! - **own**: the names it marks as the owner ("(You)").
+//! - **own**: the names it marks as the owner ("(You)");
+//! - **muted**: the people it shows with their microphone off. When everyone else on a call is
+//!   muted but one, whatever the others' side says is that one's.
 //!
 //! [`Timeline`] turns the moments someone was seen speaking into stretches of time.
 //!
@@ -37,6 +39,8 @@ pub struct Seen {
     /// (who, what they said), in the order shown; the last is the newest.
     pub captions: Vec<(String, String)>,
     pub own: Vec<String>,
+    /// Shown with their microphone off (and nowhere with it on).
+    pub muted: Vec<String>,
 }
 
 /// The most elements looked at, and the longest name.
@@ -326,6 +330,25 @@ struct Said {
     person: String,
     speaking: bool,
     own: bool,
+    /// Their microphone: Some(false) muted, Some(true) on, None not said.
+    mic: Option<bool>,
+}
+
+/// Whether a mark says the microphone is off (Some(false)) or on (Some(true)).
+fn mic_mark(p: &str) -> Option<bool> {
+    match p {
+        "muted" | "mic muted" | "mic off" | "microphone muted" | "microphone off" | "audio muted" | "audio off" => Some(false),
+        "unmuted" | "mic unmuted" | "mic on" | "microphone on" | "audio unmuted" | "audio on" => Some(true),
+        _ if p.starts_with("unmuted") => Some(true),
+        _ if p.starts_with("muted") => Some(false),
+        _ => None,
+    }
+}
+
+/// What Teams says on a tile after the name that isn't about the person: "Has control of
+/// production tools", "Has context menu", "Context menu is available", "Fit to frame".
+fn tile_words(p: &str) -> bool {
+    p.starts_with("has ") || p.starts_with("context menu") || p == "fit to frame" || p == "fill frame"
 }
 
 fn said(name: &str) -> Option<Said> {
@@ -340,14 +363,14 @@ fn said(name: &str) -> Option<Said> {
             let rest_at = name.len() - rest.len();
             let who = name.get(rest_at..).unwrap_or("");
             let who = who.split(',').next().unwrap_or("");
-            return person_name(who).map(|person| Said { person, speaking: true, own: false });
+            return person_name(who).map(|person| Said { person, speaking: true, ..Said::default() });
         }
     }
     // "Jane Doe is speaking", "Jane Doe is talking".
     for suffix in [" is speaking", " is talking", " is currently speaking"] {
         if let Some(before) = low.strip_suffix(suffix) {
             let who = name.get(..before.len()).unwrap_or("");
-            return person_name(who).map(|person| Said { person, speaking: true, own: false });
+            return person_name(who).map(|person| Said { person, speaking: true, ..Said::default() });
         }
     }
     // "Jane Doe, Speaking, Video on", "John Smith (Guest), Muted", and with the name as many
@@ -362,7 +385,7 @@ fn said(name: &str) -> Option<Said> {
     let is_mark = |p: &str| {
         let p = p.to_lowercase();
         let p = p.trim_end_matches('.');
-        SPEAKING.contains(&p) || STATUS.contains(&p) || p.starts_with("muted") || p.starts_with("unmuted")
+        SPEAKING.contains(&p) || STATUS.contains(&p) || p.starts_with("muted") || p.starts_with("unmuted") || tile_words(p)
     };
     // The name is what comes before the first mark: one part, or "Last, First" (a family name of
     // capitalised words, "van" and the like aside; a first name of one or two words).
@@ -396,6 +419,10 @@ fn said(name: &str) -> Option<Said> {
         } else if STATUS.contains(&p) || p.starts_with("muted") || p.starts_with("unmuted") {
             participant = true;
             s.own |= p == "you" || p == "me";
+            if let Some(on) = mic_mark(p) {
+                // On anywhere is on.
+                s.mic = Some(on || s.mic == Some(true));
+            }
         }
     }
     if !participant {
@@ -458,6 +485,7 @@ fn push_unique(list: &mut Vec<String>, name: &str) {
 pub fn read(elements: &[Element]) -> Seen {
     let mut seen = Seen::default();
     let mut in_captions: Option<u16> = None;
+    let mut mic_on: Vec<String> = Vec::new();
     // A caption's author, waiting for the text after it.
     let mut author: Option<String> = None;
     for e in elements.iter().take(MAX_ELEMENTS) {
@@ -503,8 +531,14 @@ pub fn read(elements: &[Element]) -> Seen {
             if s.speaking {
                 push_unique(&mut seen.speaking, &s.person);
             }
+            match s.mic {
+                Some(false) => push_unique(&mut seen.muted, &s.person),
+                Some(true) => push_unique(&mut mic_on, &s.person),
+                None => {}
+            }
         }
     }
+    seen.muted.retain(|m| !mic_on.iter().any(|n| n.eq_ignore_ascii_case(m)));
     // Only the newest captions matter.
     let drop = seen.captions.len().saturating_sub(20);
     seen.captions.drain(..drop);
@@ -783,6 +817,35 @@ mod tests {
         assert_eq!(s.own, vec!["Alex Morgan"]);
         assert!(s.speaking.is_empty());
         assert!(s.captions.is_empty(), "{:?}", s.captions);
+    }
+
+    #[test]
+    fn a_big_call_says_who_is_muted() {
+        // As Teams laid out a real stand-up (names made up): the owner's own video a menu item
+        // that says they run the meeting, and everyone muted but the one talking.
+        let window = [
+            el(0, "Window", "Platform Dev Scrum | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(16, "Text", "Elapsed time 02:23"),
+            el(17, "Button", "Mute mic"),
+            el(17, "Group", "Shared content view"),
+            el(23, "MenuItem", "Myself video, Alex Morgan, Has control of production tools, Unmuted, video is on, Fit to frame, Has context menu"),
+            el(29, "Text", "Alex Morgan"),
+            el(22, "MenuItem", "Sam Lee, video is on, muted, Context menu is available"),
+            el(28, "Text", "Sam Lee"),
+            el(22, "MenuItem", "Dana Fox, video is on, Context menu is available"),
+            el(28, "Text", "Dana Fox"),
+            el(22, "MenuItem", "Priya Raman, video is on, Has control of production tools, muted, Context menu is available"),
+            el(28, "Text", "Priya Raman"),
+            el(28, "Button", "More options"),
+        ];
+        let s = read(&window);
+        assert_eq!(s.people, vec!["Alex Morgan", "Sam Lee", "Dana Fox", "Priya Raman"]);
+        assert_eq!(s.own, vec!["Alex Morgan"]);
+        assert_eq!(s.muted, vec!["Sam Lee", "Priya Raman"]);
+        assert!(s.speaking.is_empty());
+        // Muted on a tile but unmuted in the People pane: not muted.
+        let both = [el(22, "MenuItem", "Sam Lee, video is on, muted"), el(19, "TreeItem", "Sam Lee, Unmuted")];
+        assert!(read(&both).muted.is_empty());
     }
 
     #[test]

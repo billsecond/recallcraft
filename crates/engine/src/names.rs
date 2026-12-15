@@ -2,7 +2,8 @@
 //! ([`recallcraft_calls::uia`]), about twice a second, for who it shows speaking and who's on
 //! the call ([`recallcraft_calls::roster`]). The stretches each person was shown speaking go to
 //! the call's `speaking.jsonl`, the people to the call; and a voice whose lines keep coming while
-//! the same person is shown speaking is named after them ([`voices_named`]).
+//! the same person is shown speaking is named after them ([`voices_named`]). When everyone else
+//! is muted but one, that one is taken as speaking whenever the others' side is heard ([`open_mic`]).
 //!
 //! Only the meeting app's own windows are read (the one that appeared with the call, when
 //! there is one), nothing in them is changed, and the owner is never one of the names. A name
@@ -48,6 +49,7 @@ struct Current {
     own: Vec<String>,
     tiles: Timeline,
     captions: Timeline,
+    mics: Timeline,
     last_caption: Option<(String, String)>,
     people: Vec<String>,
     saved_at: Instant,
@@ -92,6 +94,7 @@ pub fn run(shared: &Shared, layout: &Layout, rx: Receiver<ToNames>) {
                         own: Vec::new(),
                         tiles: Timeline::default(),
                         captions: Timeline::default(),
+                        mics: Timeline::default(),
                         last_caption: None,
                         people: Vec::new(),
                         saved_at: Instant::now(),
@@ -145,6 +148,8 @@ pub fn run(shared: &Shared, layout: &Layout, rx: Receiver<ToNames>) {
             c.last_caption = newest;
         }
         c.captions.observe(now.saturating_sub(CAPTION_LAG_MS), &caption_speaker, poll_ms);
+        let others: Vec<String> = seen.people.iter().filter(|n| !is_own(n)).cloned().collect();
+        c.mics.observe(now, &open_mic(&others, &seen.muted).into_iter().collect::<Vec<_>>(), poll_ms);
         // The owner may be known only now: they were never one of the others.
         c.people.retain(|p| !is_own(p));
         c.your_name.clone_from(&settings.your_name);
@@ -168,6 +173,7 @@ pub fn run(shared: &Shared, layout: &Layout, rx: Receiver<ToNames>) {
 fn save(calls: &CallStore, c: &mut Current, now: u64, separate: bool) {
     let mut ended = stretches(c.tiles.take());
     ended.extend(stretches(c.captions.take()));
+    ended.extend(stretches(c.mics.take()));
     if !ended.is_empty()
         && let Err(e) = calls.append_speaking(&c.id, &ended)
     {
@@ -179,6 +185,7 @@ fn save(calls: &CallStore, c: &mut Current, now: u64, separate: bool) {
         let mut spoken = calls.speaking(&c.id);
         spoken.extend(stretches(c.tiles.open(now)));
         spoken.extend(stretches(c.captions.open(now)));
+        spoken.extend(stretches(c.mics.open(now)));
         let lines = calls.lines(&c.id);
         let mut named = voices_named(&lines, &spoken, separate);
         // Only one other person on the call: every voice of the others' is theirs.
@@ -215,6 +222,7 @@ fn finish(calls: &CallStore, mut c: Current, poll: Duration, separate: bool) {
     let poll_ms = u64::try_from(poll.as_millis()).unwrap_or(3000);
     let mut ended = c.tiles.end(poll_ms);
     ended.extend(c.captions.end(poll_ms));
+    ended.extend(c.mics.end(poll_ms));
     if !ended.is_empty()
         && let Err(e) = calls.append_speaking(&c.id, &stretches(ended))
     {
@@ -254,6 +262,20 @@ pub fn one_to_one(lines: &[Line], people: &[String]) -> Vec<(Speaker, String)> {
         return Vec::new();
     }
     count.into_values().filter(|(_, n)| *n >= 2).map(|(s, _)| (s, person.clone())).collect()
+}
+
+/// The one other person whose microphone is on, when the app shows two or more others and every
+/// other one of them muted: what the others' side says just then is theirs, as no one muted is
+/// heard. None when the app doesn't say who's muted, or two are on.
+pub fn open_mic(others: &[String], muted: &[String]) -> Option<String> {
+    if others.len() < 2 {
+        return None;
+    }
+    let mut open = others.iter().filter(|p| !muted.iter().any(|m| m.eq_ignore_ascii_case(p)));
+    match (open.next(), open.next()) {
+        (Some(one), None) => Some(one.clone()),
+        _ => None,
+    }
 }
 
 /// The share of a line that has to fall in someone's stretches for it to count for them.
@@ -392,6 +414,38 @@ mod tests {
         // A file's list of the app's names only keeps names there are.
         call.named_by_app.insert("v9".to_string());
         assert!(!call.checked().named_by_app.contains("v9"));
+    }
+
+    #[test]
+    fn the_one_unmuted_is_the_one_heard() {
+        let people = |n: &[&str]| n.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let others = people(&["Jane Doe", "John Smith", "Ann Lee"]);
+        assert_eq!(open_mic(&others, &people(&["John Smith", "ann lee"])).as_deref(), Some("Jane Doe"));
+        assert_eq!(open_mic(&others, &people(&["John Smith"])), None, "two on: either could be heard");
+        assert_eq!(open_mic(&others, &others), None, "everyone muted: nobody's heard");
+        assert_eq!(open_mic(&others, &[]), None, "the app said nothing about microphones");
+        assert_eq!(open_mic(&people(&["Jane Doe"]), &[]), None, "one other person is named another way");
+        // While only Jane's microphone is on, the voice heard is hers.
+        let mut mics = Timeline::default();
+        let mut spoken = Vec::new();
+        for k in 0..40u64 {
+            let at = k * 500;
+            let open: Vec<String> =
+                open_mic(&others, &people(if at < 10_000 { &["John Smith", "Ann Lee"] } else { &["Jane Doe", "Ann Lee"] })).into_iter().collect();
+            mics.observe(at, &open, 500);
+            spoken.extend(stretches(mics.take()));
+        }
+        spoken.extend(stretches(mics.end(500)));
+        let lines = [
+            line(Speaker::Voice(1), 1_000, 4_000),
+            line(Speaker::Voice(1), 5_000, 9_000),
+            line(Speaker::Voice(2), 11_000, 14_000),
+            line(Speaker::Voice(2), 15_000, 19_000),
+        ];
+        assert_eq!(
+            voices_named(&lines, &spoken, true),
+            vec![(Speaker::Voice(1), "Jane Doe".to_string()), (Speaker::Voice(2), "John Smith".to_string())]
+        );
     }
 
     #[test]

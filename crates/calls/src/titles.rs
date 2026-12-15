@@ -68,6 +68,9 @@ const GENERIC: &[&str] = &[
 /// The parts of a Teams main window's title: `Chat | Contoso | ann@contoso.com`.
 const SECTIONS: &[&str] = &["chat", "activity", "calendar", "teams", "calls", "files", "apps", "onedrive", "copilot", "communities", "assignments"];
 
+/// What a Teams meeting window's title may start with: which view of the meeting it is.
+const VIEWS: &[&str] = &["meeting join", "meeting compact view", "meeting", "meeting view", "compact view"];
+
 /// A window title cleaned of the app's and browser's names; None if it says nothing.
 pub fn clean(title: &str) -> Option<String> {
     let mut t: String = title.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
@@ -83,12 +86,18 @@ pub fn clean(title: &str) -> Option<String> {
             break;
         }
     }
-    // Teams' main window: its first part is one of its sections, or it names the account (an
-    // email address, the organisation's domain). It's the owner's, not the call's.
-    let parts: Vec<&str> = t.split(" | ").map(str::trim).collect();
-    if parts.first().is_some_and(|first| SECTIONS.contains(&first.to_lowercase().as_str())) || parts.iter().any(|p| is_account(p)) {
+    // Teams names the account in its windows' titles (an email address, the organisation's
+    // domain): "Weekly sync | contoso.com | ann@contoso.com". Its main window's first part is one
+    // of its sections ("Chat | …"): the owner's, not the call's. A meeting's window may say what
+    // view it is first ("Meeting join | Weekly sync | …").
+    let mut parts: Vec<&str> = t.split(" | ").map(str::trim).filter(|p| !is_account(p)).collect();
+    while parts.first().is_some_and(|p| VIEWS.contains(&p.to_lowercase().as_str())) {
+        parts.remove(0);
+    }
+    if parts.first().is_none_or(|first| SECTIONS.contains(&first.to_lowercase().as_str())) {
         return None;
     }
+    t = parts.join(" | ");
     // Zoom's title for a meeting has the meeting's name after "Zoom Meeting - " at times.
     for p in ["Zoom Meeting - ", "Zoom - ", "Meet - ", "Meet – "] {
         if let Some(rest) = t.strip_prefix(p) {
@@ -214,6 +223,25 @@ const MEETING_WORDS: &[&str] = &[
     "update",
     "check-in",
     "catch",
+    "catchup",
+    "catch-up",
+    "scrum",
+    "development",
+    "dev",
+    "devops",
+    "updates",
+    "discussion",
+    "deployment",
+    "release",
+    "status",
+    "design",
+    "strategy",
+    "brainstorm",
+    "onboarding",
+    "support",
+    "patching",
+    "security",
+    "board",
     "project",
     "sprint",
     "kickoff",
@@ -293,6 +321,26 @@ mod tests {
         assert_eq!(clean("Meet - abc-defg-hij - Work - Google Chrome").as_deref(), Some("abc-defg-hij - Work"));
         assert_eq!(clean("Huddle: #design - Slack").as_deref(), Some("Huddle: #design"));
         assert_eq!(clean("  \u{1}  "), None);
+    }
+
+    #[test]
+    fn teams_meeting_windows_name_the_meeting_and_the_account() {
+        // As Teams titles its windows now: the account in every one, the call's too.
+        let acct = " | contoso.com | alex@contoso.com | Microsoft Teams";
+        assert_eq!(clean(&format!("Platform Dev Scrum{acct}")).as_deref(), Some("Platform Dev Scrum"));
+        assert_eq!(clean(&format!("Meeting join | Platform Dev Scrum{acct}")).as_deref(), Some("Platform Dev Scrum"));
+        assert_eq!(clean(&format!("Meeting compact view | Priya Raman{acct}")).as_deref(), Some("Priya Raman"));
+        assert_eq!(clean(&format!("Priya Raman{acct}")).as_deref(), Some("Priya Raman"));
+        assert_eq!(clean(&format!("Chat | Priya Raman{acct}")), None, "the main window");
+        assert_eq!(clean(&format!("Calendar | Calendar{acct}")), None);
+        assert_eq!(clean(acct.trim_start_matches(" | ")), None);
+        assert_eq!(clean(&format!("Meeting join{acct}")), None);
+        // A meeting named like a person's name isn't who the call is with.
+        assert_eq!(person("Platform Dev Scrum"), None);
+        assert_eq!(person("Priya Catchup"), None);
+        let before = vec![format!("Chat | Priya Raman{acct}")];
+        let during = vec![before[0].clone(), format!("Platform Dev Scrum{acct}")];
+        assert_eq!(pick(&before, &during, "").as_deref(), Some("Platform Dev Scrum"));
     }
 
     #[test]

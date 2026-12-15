@@ -74,6 +74,7 @@ fn call_window(args: &[String]) -> Result<(), String> {
     println!("speaking: {}", seen.speaking.join(", "));
     println!("people: {}", seen.people.join(", "));
     println!("you: {}", seen.own.join(", "));
+    println!("muted: {}", seen.muted.join(", "));
     for (who, what) in seen.captions.iter().rev().take(5).rev() {
         println!("caption: {who}: {what}");
     }
