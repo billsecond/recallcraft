@@ -2,6 +2,12 @@
 
 The last two days of what you heard and said, every call written down as it happens, all on your own computer.
 
+**New in 0.6.4**
+
+- **The one person unmuted is the one talking.** Teams doesn't show who's talking, but it does show who's muted. When everyone else on the call is muted but one person, what's heard from the others' side just then is theirs, and that voice is named after them. That suits a stand-up, where people unmute to speak.
+- **You're you when you run the meeting.** When you control the meeting, Teams describes your own video differently, and 0.6.3 missed it.
+- **Calls are titled after the meeting again.** Teams now puts your account in the meeting window's title too, and RecallCraft had dropped every such title, so calls were all "Microsoft Teams call". They have the meeting's name again, or the other person's name on a one-to-one call.
+
 **New in 0.6.3**
 
 - **Teams' live captions name who said what.** Turn on **Captions** in the Teams call's bar, and RecallCraft takes the speaker of each new caption as who's talking, so the voices on a group call are named after them. 0.6 took the captions' own buttons (their height, settings and feedback) for people and could miss a line.
