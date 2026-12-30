@@ -5,10 +5,9 @@ use egui::{Align2, FontId, RichText, Sense, vec2};
 use recallcraft_model::people::{is_own, same_person};
 use recallcraft_model::{Call, Digest, Line, Point, Settings, Speaker, Task, time};
 
-use super::ask;
 use super::call_view::CallView;
 use super::helper::{Helper, Target};
-use super::{Action, style};
+use super::{Action, chat, style, tasks};
 
 /// Someone on the call, with when they spoke.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -124,7 +123,7 @@ fn standing(ui: &mut egui::Ui, v: &CallView, s: &Settings, helper: &Helper, serv
         return v.digest.is_some();
     }
     if let Some(Some(Some(why))) = progress.map(|p| p.done) {
-        ask::problem(ui, &why);
+        chat::problem(ui, &why);
         ui.horizontal(|ui| {
             if ui.button("Try again").clicked() {
                 c.out.push(Action::Summarize(v.call.id.clone()));
@@ -192,7 +191,7 @@ pub fn summary(ui: &mut egui::Ui, v: &CallView, s: &Settings, helper: &Helper, s
 
 fn task_list(ui: &mut egui::Ui, v: &CallView, d: &Digest, which: impl Fn(&Task) -> bool, who: bool, c: &mut Clicked) {
     for t in d.tasks.iter().filter(|t| which(t)) {
-        let (changed, hear) = ask::task(ui, t, who, clock(&v.call, t.at_ms));
+        let (changed, hear) = tasks::task(ui, t, who, clock(&v.call, t.at_ms));
         if changed {
             c.ticked = Some(t.clone());
         }

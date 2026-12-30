@@ -32,7 +32,9 @@
 - [x] Putting a name right for the whole call or for one line
 - [x] A call in short (summary, tasks, decisions, open questions, topics) by a language model on
       this computer, each thing with its moment; who spoke when
-- [x] Questions about a call, a live one, or all of them; tasks from every call
+- [x] A chat beside the calls: about the one shown, the one going on, a time frame or all of them,
+      with questions that follow on; tasks from every call
+- [ ] The chat in a small window of its own, to keep over the meeting
 - [ ] The summary in an export
 - [ ] Summaries of every earlier call in one go
 

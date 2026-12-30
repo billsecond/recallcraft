@@ -53,9 +53,11 @@ Speaker 2  0:13   Great. Can you walk us through what is left before the release
   has the moment it's from: click it to hear what was really said. **Who spoke** shows each
   person's part along the call. **Tasks from your calls** lists what you said you'd do on any of
   them, to tick off.
-- **Ask.** Ask about one call ("What's still open?"), a call that's going on ("What did I miss?"),
-  or all of them ("When did we move the release?"). Answers come from the transcripts, with links
-  to the moments.
+- **Chat.** A panel beside whatever the window shows. Choose what it's about: the call you've
+  opened (it follows you as you click another), the call going on now ("What did I miss in the last
+  ten minutes?"), a time frame (the last hour, today, this week, or from one time to another), or
+  all your calls ("When did we move the release?"). Ask on from an answer ("Who said that?").
+  Answers come from the transcripts, with links to the moments.
 - **By a language model on your own computer.** Summaries and answers are written by a model in
   [Ollama](https://ollama.com), which you install yourself; nothing that was said leaves the
   computer. RecallCraft uses the model you got last, or the one you choose (Settings › Summaries
@@ -80,9 +82,9 @@ Nothing pops up when a call starts. There's a red dot on the tray icon while a c
 ## Privacy, and the people on your calls
 
 Everything recorded stays on this computer: there's no account, no cloud, no telemetry, and the
-speech is written down here too, as are the summaries. The only things RecallCraft asks the network for are whether
-there's a newer version (Settings › Updates) and, if you choose one, a larger speech model
-(Settings › Calls); [PRIVACY.md](PRIVACY.md) says exactly what's sent. **In many places everyone on a call must agree to it being recorded.**
+speech is written down here too, as are the summaries and answers. The only things RecallCraft
+asks the network for are whether there's a newer version (Settings › Updates) and, if you choose
+one, a larger speech model (Settings › Calls); [PRIVACY.md](PRIVACY.md) says exactly what's sent. **In many places everyone on a call must agree to it being recorded.**
 That's yours to arrange. Pause recording from the tray (15 minutes, an hour, or until you resume)
 whenever you need to. See [PRIVACY.md](PRIVACY.md).
 

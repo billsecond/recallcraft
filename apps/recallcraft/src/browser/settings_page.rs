@@ -12,7 +12,7 @@ use recallcraft_model::{AudioExport, MicMode, RecordMode, Settings, SpeechModel,
 use recallcraft_store::Layout;
 
 use super::helper::Models;
-use super::{Action, ask};
+use super::{Action, chat};
 use crate::update::Shared;
 
 #[derive(Default)]
@@ -104,8 +104,8 @@ fn assistant(ui: &mut egui::Ui, s: &mut Settings, st: &mut State) {
         None => {
             ui.label(RichText::new("Asking Ollama…").small().weak());
         }
-        Some(Err(why)) => ask::problem(ui, why),
-        Some(Ok(l)) if l.is_empty() => ask::problem(ui, &recallcraft_assist::Problem::NoModel(None)),
+        Some(Err(why)) => chat::problem(ui, why),
+        Some(Ok(l)) if l.is_empty() => chat::problem(ui, &recallcraft_assist::Problem::NoModel(None)),
         Some(Ok(_)) => {
             ui.label(
                 RichText::new("A larger model writes better summaries, and takes longer and more of the graphics card's memory.").small().weak(),

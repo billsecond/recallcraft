@@ -69,6 +69,8 @@ pub struct Digest {
 #[serde(default)]
 pub struct Answer {
     pub question: String,
+    /// The time it was about ("Yesterday"); empty for a call's, and for one about all of them.
+    pub about: String,
     pub answer: String,
     pub model: String,
     pub asked_ms: u64,
@@ -242,6 +244,7 @@ impl Digest {
 impl Answer {
     pub fn checked(mut self) -> Answer {
         self.question = text(&self.question, MAX_SUMMARY);
+        self.about = text(&self.about, MAX_NAME);
         self.answer = text(&self.answer, MAX_ANSWER);
         self.model = text(&self.model, MAX_NAME);
         self

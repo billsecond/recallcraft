@@ -1,7 +1,8 @@
 //! Summaries of calls, and answers about them, kept with the calls: the language model is
 //! [`recallcraft_assist`]'s, on this computer.
 //!
-//! - [`summarize`], [`ask_call`], [`ask_all`]: asked for in the window or the command line.
+//! - [`summarize`], [`ask_call`], [`ask_frame`], [`ask_all`]: asked for in the window or the
+//!   command line.
 //! - [`run`]: the service's thread. Once a call has ended and everything said on it is written
 //!   down, it's summarized (if the settings say so), never while another call goes on. When
 //!   Ollama isn't there, it's tried again a few times. In between, how the lines of calls kept by
@@ -11,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use recallcraft_assist::questions::{self, Source};
+use recallcraft_assist::questions::{self, Asked, MOST_CALLS, MOST_IN_FRAME, Source};
 use recallcraft_assist::write_up::{self, Step};
 use recallcraft_assist::{Assistant, Problem};
 use recallcraft_model::{Answer, Call, Digest, Line, Settings, time};
@@ -33,6 +34,15 @@ const MISSED_MS: u64 = 24 * 3_600_000;
 const SETTLE: Duration = Duration::from_secs(30);
 /// The most calls a question about all of them looks through.
 const MOST_SEARCHED: usize = 1000;
+
+/// A stretch of time asked about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// As the owner chose it: "Yesterday".
+    pub name: String,
+}
 
 fn failed(e: impl std::fmt::Display) -> Problem {
     Problem::Failed(e.to_string())
@@ -62,24 +72,39 @@ pub fn summarize(calls: &CallStore, id: &str, s: &Settings, step: &mut dyn FnMut
 pub fn ask_call(calls: &CallStore, id: &str, s: &Settings, question: &str, so_far: &mut dyn FnMut(&str) -> bool) -> Result<Answer, Problem> {
     let (call, lines) = who::open(calls, id, &s.your_name).ok_or_else(|| failed("the call is gone"))?;
     if lines.is_empty() {
-        return Err(failed("nothing was written down for this call"));
+        return Err(failed(if call.is_live() {
+            "nothing has been written down for this call yet"
+        } else {
+            "nothing was written down for this call"
+        }));
     }
     let digest = calls.digest(&call);
-    ask(calls, Some(id), s, &[Source { call, lines, digest }], question, so_far)
+    ask(calls, Some(id), s, "", &[Source { call, lines, digest }], question, so_far)
+}
+
+/// A call with its lines as they are on disk, and it in short: enough to choose it by.
+type Kept = (Call, Vec<Line>, Option<Digest>);
+
+fn kept(calls: &CallStore, c: Call) -> Kept {
+    let (lines, digest) = (calls.lines(&c.id), calls.digest(&c));
+    (c, lines, digest)
 }
 
 /// Answers a question from every call there is a transcript of, and keeps both.
 pub fn ask_all(calls: &CallStore, s: &Settings, question: &str, so_far: &mut dyn FnMut(&str) -> bool) -> Result<Answer, Problem> {
-    let all: Vec<(Call, Vec<Line>, Option<Digest>)> = calls
-        .list()
-        .into_iter()
-        .take(MOST_SEARCHED)
-        .map(|c| {
-            let (lines, digest) = (calls.lines(&c.id), calls.digest(&c));
-            (c, lines, digest)
-        })
-        .collect();
-    let sources: Vec<Source> = questions::likely(question, &all, time::now_ms())
+    let all: Vec<Kept> = calls.list().into_iter().take(MOST_SEARCHED).map(|c| kept(calls, c)).collect();
+    let (now, earlier) = (time::now_ms(), earlier(calls, None, ""));
+    let mut picked = questions::likely(&questions::sought(question, &earlier, now), &all, now, MOST_CALLS);
+    // One that follows on from the last ("who said that?"): the calls that answer was from, first.
+    if let Some(last) = questions::follows(question, &earlier, now) {
+        let from = questions::cited(last);
+        picked.retain(|i| all.get(*i).is_none_or(|(c, _, _)| !from.contains(c.id.as_str())));
+        let mut first: Vec<usize> = all.iter().enumerate().filter(|(_, (c, _, _))| from.contains(c.id.as_str())).map(|(i, _)| i).collect();
+        first.extend(picked);
+        first.truncate(MOST_CALLS);
+        picked = first;
+    }
+    let sources: Vec<Source> = picked
         .into_iter()
         .filter_map(|i| all.get(i))
         .filter_map(|(c, _, digest)| {
@@ -87,13 +112,59 @@ pub fn ask_all(calls: &CallStore, s: &Settings, question: &str, so_far: &mut dyn
             Some(Source { call, lines, digest: digest.clone() })
         })
         .collect();
-    ask(calls, None, s, &sources, question, so_far)
+    ask(calls, None, s, "", &sources, question, so_far)
+}
+
+/// Answers a question from what was said in a stretch of time, and keeps both with the questions
+/// about all calls.
+pub fn ask_frame(calls: &CallStore, f: &Frame, s: &Settings, question: &str, so_far: &mut dyn FnMut(&str) -> bool) -> Result<Answer, Problem> {
+    let sources = in_frame(calls, f, s, question);
+    if sources.is_empty() {
+        return Err(failed("nothing was written down on a call in that time"));
+    }
+    ask(calls, None, s, &f.name, &sources, question, so_far)
+}
+
+/// What was said in a stretch of time, call by call as they came: all of the calls, or the
+/// likeliest when there are a great many.
+fn in_frame(calls: &CallStore, f: &Frame, s: &Settings, question: &str) -> Vec<Source> {
+    let now = time::now_ms();
+    let within = |l: &Line| l.end_ms > f.from_ms && l.start_ms < f.to_ms;
+    let mut all: Vec<Kept> = calls
+        .list()
+        .into_iter()
+        .filter(|c| c.overlaps(f.from_ms, f.to_ms, 0, now))
+        .take(MOST_SEARCHED)
+        .map(|c| kept(calls, c))
+        .filter(|(_, lines, _)| lines.iter().any(within))
+        .collect();
+    if all.len() > MOST_IN_FRAME {
+        let picked = questions::likely(&questions::sought(question, &earlier(calls, None, &f.name), now), &all, now, MOST_IN_FRAME);
+        all = all.into_iter().enumerate().filter(|(i, _)| picked.contains(i)).map(|(_, k)| k).collect();
+    }
+    all.sort_by_key(|(c, _, _)| c.started_ms);
+    all.into_iter()
+        .filter_map(|(c, _, digest)| {
+            let (call, mut lines) = who::open(calls, &c.id, &s.your_name)?;
+            let before = lines.len();
+            lines.retain(within);
+            // A summary says what was said outside the time, too.
+            let digest = digest.filter(|_| lines.len() == before);
+            Some(Source { call, lines, digest })
+        })
+        .collect()
+}
+
+/// The questions asked before, about the same.
+fn earlier(calls: &CallStore, id: Option<&str>, about: &str) -> Vec<Answer> {
+    calls.answers(id).into_iter().filter(|a| a.about == about).collect()
 }
 
 fn ask(
     calls: &CallStore,
     id: Option<&str>,
     s: &Settings,
+    about: &str,
     sources: &[Source],
     question: &str,
     so_far: &mut dyn FnMut(&str) -> bool,
@@ -101,7 +172,8 @@ fn ask(
     let a = Assistant::new(s.assistant_port);
     let model = a.choose(&s.assistant_model)?;
     let started = Instant::now();
-    let answer = questions::ask(&a, &model, sources, &s.your_name, &calls.answers(id), question, so_far)?;
+    let asked = Asked { question, about, earlier: &earlier(calls, id, about), your_name: &s.your_name };
+    let answer = questions::ask(&a, &model, sources, &asked, so_far)?;
     calls.add_answer(id, &answer).map_err(failed)?;
     log::info!("answered a question from {} calls with {} in {} s", sources.len(), model.name, started.elapsed().as_secs());
     Ok(answer)
@@ -227,6 +299,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn a_time_frame_has_what_was_said_in_it_and_no_more() {
+        let (root, calls) = store("frame", 8);
+        calls.save_digest("c1", &Digest { summary: "x".into(), lines: 8, ..Digest::default() }).unwrap();
+        calls.save(&Call { id: "c2".into(), started_ms: 500_000, ended_ms: Some(600_000), ..Call::default() }).unwrap();
+        calls.append("c2", &[Line { start_ms: 510_000, end_ms: 511_000, speaker: Speaker::Me, text: "later".into() }]).unwrap();
+        let s = Settings::default();
+        let got = |from_ms, to_ms| {
+            let f = Frame { from_ms, to_ms, name: "Then".into() };
+            in_frame(&calls, &f, &s, "What?").into_iter().map(|c| (c.call.id, c.lines.len(), c.digest.is_some())).collect::<Vec<_>>()
+        };
+        assert_eq!(got(0, 1_000_000), [("c1".to_string(), 8, true), ("c2".to_string(), 1, false)], "as they came");
+        assert_eq!(got(0, 3500), [("c1".to_string(), 3, false)], "its summary says more than that");
+        assert!(got(200_000, 400_000).is_empty() && got(520_000, 600_000).is_empty());
+        let none = Frame { from_ms: 200_000, to_ms: 400_000, name: "Then".into() };
+        assert!(matches!(ask_frame(&calls, &none, &s, "What?", &mut |_| true), Err(Problem::Failed(_))));
+        // A great many calls: those the question is about.
+        for k in 0..40u64 {
+            let id = format!("m{k}");
+            calls.save(&Call { id: id.clone(), started_ms: 1_000_000 + k, ended_ms: Some(1_100_000), ..Call::default() }).unwrap();
+            let text = if k == 3 { "the parser broke" } else { "nothing of note" };
+            calls.append(&id, &[Line { start_ms: 1_000_100, end_ms: 1_000_200, speaker: Speaker::Me, text: text.into() }]).unwrap();
+        }
+        let f = Frame { from_ms: 1_000_000, to_ms: 1_100_000, name: "Then".into() };
+        assert_eq!(in_frame(&calls, &f, &s, "The parser?").into_iter().map(|c| c.call.id).collect::<Vec<_>>(), ["m3"]);
+        assert_eq!(in_frame(&calls, &f, &s, "Anything?").len(), MOST_IN_FRAME);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Stands in for Ollama: one model, which writes the same summary of anything.
     fn ollama() -> u16 {
         use std::io::{Read, Write};
@@ -293,6 +394,11 @@ mod tests {
         let s = shared.settings();
         assert!(!ask_call(&calls, "c1", &s, "What?", &mut |_| true).unwrap().answer.is_empty());
         assert_eq!(calls.answers(Some("c1")).len(), 1);
+        // About a time: kept with those about all calls, with which time it was.
+        let f = Frame { from_ms: 0, to_ms: 200_000, name: "Yesterday".into() };
+        ask_frame(&calls, &f, &s, "What?", &mut |_| true).unwrap();
+        ask_all(&calls, &s, "What?", &mut |_| true).unwrap();
+        assert_eq!(calls.answers(None).into_iter().map(|a| a.about).collect::<Vec<_>>(), ["Yesterday", ""]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

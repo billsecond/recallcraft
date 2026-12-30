@@ -1,7 +1,7 @@
 //! A call: its title and who was on it (each can be named, or put right, from who the meeting app
 //! showed), its sound (play, skip, speed, an overview of each side along the call), and its pages:
 //! the summary, the tasks, the topics, who spoke when (`recap`), the transcript with a waveform to
-//! zoom into and play from the exact moment, and questions about it (`ask`). The line being played
+//! zoom into and play from the exact moment. Questions about it are the chat's (`chat`). The line being played
 //! is marked and kept in view. During a call, lines appear a few seconds after they're said.
 
 use std::path::Path;
@@ -13,14 +13,14 @@ use recallcraft_desktop::settings as prefs;
 use recallcraft_engine::who;
 use recallcraft_model::people::{is_own, same_person};
 use recallcraft_model::settings::SPEEDS;
-use recallcraft_model::{Answer, Call, Digest, Line, Settings, Speaker, Stream, TranscriptFormat, time};
+use recallcraft_model::{Call, Digest, Line, Settings, Speaker, Stream, TranscriptFormat, time};
 use recallcraft_store::calls::CallStore;
 use recallcraft_store::ring::{RingReader, SILENT_DB};
 
 use super::helper::Helper;
 use super::recap::{self, Clicked, Person};
 use super::waveform::{self, Labels, Span, Wave};
-use super::{Action, ask, style};
+use super::{Action, chat, style, tasks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -29,7 +29,6 @@ pub enum Tab {
     Topics,
     People,
     Transcript,
-    Ask,
 }
 
 /// Someone being named.
@@ -53,8 +52,6 @@ pub struct CallView {
     /// Which of `people` said each line.
     who: Vec<usize>,
     pub digest: Option<Digest>,
-    answers: Vec<Answer>,
-    question: String,
     pub tab: Tab,
     stamp: Vec<(u64, u128)>,
     /// The owner's name the lines were named with.
@@ -102,8 +99,6 @@ impl CallView {
             people: Vec::new(),
             who: Vec::new(),
             digest: None,
-            answers: Vec::new(),
-            question: String::new(),
             tab,
             stamp: Vec::new(),
             your_name: String::new(),
@@ -130,7 +125,6 @@ impl CallView {
         (self.call, self.lines) = (call, lines);
         (self.people, self.who) = recap::people(&self.call, &self.lines, your_name);
         self.digest = calls.digest(&self.call).filter(|d| !d.is_empty());
-        self.answers = calls.answers(Some(&self.call.id));
     }
 
     /// What was written since (lines heard, the title found, the call ended, its summary).
@@ -230,36 +224,16 @@ pub fn show(ui: &mut egui::Ui, v: &mut CallView, w: &mut With) -> Vec<Action> {
             (Tab::Topics, "Topics"),
             (Tab::People, "Who spoke"),
             (Tab::Transcript, "Transcript"),
-            (Tab::Ask, "Ask"),
         ] {
             ui.selectable_value(&mut v.tab, t, RichText::new(label).size(14.5));
+        }
+        if w.settings.assistant && ui.button(RichText::new("💬 Ask").size(14.5)).on_hover_text("Ask about this call, in the chat").clicked() {
+            out.push(Action::Chat(chat::About::Shown));
         }
     });
     ui.separator();
     if v.tab == Tab::Transcript {
         transcript(ui, v, w, &at, &mut out);
-        return out;
-    }
-    if v.tab == Tab::Ask {
-        if !w.settings.assistant {
-            ui.label("Summaries and answers are off in Settings.");
-            return out;
-        }
-        let name = |_: &str, ms: u64| Some(time::clock(ms.saturating_sub(start)));
-        let suggestions: &[&str] = if at.live {
-            &["What did I miss in the last ten minutes?", "What was decided so far?", "What did I say I'd do?"]
-        } else {
-            &["What did I say I'd do?", "What was decided?", "What's still open?"]
-        };
-        let mut a = ask::Asking {
-            call: Some(&v.call.id),
-            answers: &v.answers,
-            question: &mut v.question,
-            hint: "Ask about this call…",
-            suggestions,
-            name: &name,
-        };
-        out.extend(ask::show(ui, &mut a, w.helper));
         return out;
     }
     let by_service = w.summarizing == v.call.id;
@@ -285,7 +259,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut CallView, w: &mut With) -> Vec<Action> {
         v.start_naming(i);
     }
     if let Some(t) = ticked {
-        if let Err(e) = ask::tick(w.calls, &v.call, &t) {
+        if let Err(e) = tasks::tick(w.calls, &v.call, &t) {
             out.push(Action::Note(format!("Couldn't save: {e}")));
         }
         let your_name = v.your_name.clone();
@@ -341,7 +315,7 @@ fn header(ui: &mut egui::Ui, v: &mut CallView, w: &mut With, at: &Playing, now: 
         let len = time::duration_words(at.end.saturating_sub(at.start));
         ui.label(RichText::new(format!("{} · {when} · {len}", v.call.app)).weak());
         if at.live {
-            ui.label(RichText::new("● Live").color(style::RED).strong());
+            ui.label(RichText::new("⏺ Live").color(style::RED).strong());
         }
     });
 }
@@ -434,7 +408,8 @@ fn controls(ui: &mut egui::Ui, v: &mut CallView, w: &mut With, p: &Playing, now:
     let (start, end) = (p.start, p.end);
     let at = p.pos.unwrap_or(start).clamp(start, end);
     let settings = &*w.settings;
-    ui.horizontal(|ui| {
+    // (Wrapped: with the chat open there may be less room than it takes.)
+    ui.horizontal_wrapped(|ui| {
         if ui.button("⏪ 15 s").clicked() {
             out.push(if p.pos.is_some() { Action::Seek(at.saturating_sub(15_000).max(start)) } else { play_from(&v.call, start) });
         }

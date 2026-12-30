@@ -8,8 +8,12 @@ use recallcraft_model::{Call, Line, time};
 
 /// How often a line says how far into the call it is.
 const CLOCK_EVERY_MS: u64 = 5 * 60_000;
+/// The same while the call goes on: "the last ten minutes" is asked about then.
+const LIVE_CLOCK_EVERY_MS: u64 = 60_000;
 /// Lines given either side of one that has the question's words.
 const AROUND: usize = 3;
+/// Lines given together, of a call there's nothing to choose them by.
+const TOGETHER: usize = 6;
 
 /// Numbered lines, of one call or several.
 #[derive(Clone, Debug, Default)]
@@ -32,6 +36,7 @@ pub fn letters(call: &Call, lines: &[Line], your_name: &str) -> usize {
 impl Script {
     /// Adds a call's lines (those of `only`, by their place, when it's given).
     pub fn add(&mut self, call: &Call, lines: &[Line], only: Option<&BTreeSet<usize>>, your_name: &str) {
+        let every = if call.is_live() { LIVE_CLOCK_EVERY_MS } else { CLOCK_EVERY_MS };
         let mut clock = 0;
         let mut last: Option<usize> = None;
         for (i, l) in lines.iter().enumerate() {
@@ -44,7 +49,7 @@ impl Script {
             let into = l.start_ms.saturating_sub(call.started_ms);
             if into >= clock {
                 self.text.push_str(&format!("({} into the call)\n", time::clock(into)));
-                clock = (into / CLOCK_EVERY_MS + 1).saturating_mul(CLOCK_EVERY_MS);
+                clock = (into / every + 1).saturating_mul(every);
             }
             self.moments.push((call.id.clone(), l.start_ms));
             self.text.push_str(&format!("[{}] {}", self.moments.len(), said(call, l, your_name)));
@@ -55,6 +60,11 @@ impl Script {
     /// The moment of a line, by its number (0 when there's no such line).
     pub fn at_ms(&self, n: u64) -> u64 {
         self.moment(n).map_or(0, |(_, ms)| *ms)
+    }
+
+    /// The number of the first line said at a moment or after it.
+    pub fn since(&self, ms: u64) -> Option<usize> {
+        self.moments.iter().position(|(_, at)| *at >= ms).map(|i| i + 1)
     }
 
     fn moment(&self, n: u64) -> Option<&(String, u64)> {
@@ -81,11 +91,44 @@ impl Script {
             for (call, ms) in numbers.iter().filter_map(|n| self.moment(*n)) {
                 out.push_str(&moment(call, *ms));
             }
-            rest = inside.get(end + 1..).unwrap_or_default();
+            rest = next_number(inside.get(end + 1..).unwrap_or_default());
         }
         out.push_str(rest);
         out
     }
+}
+
+/// What's after a number: when it's another one ("[3], [4]"), without the comma between them.
+fn next_number(rest: &str) -> &str {
+    let next = rest.trim_start_matches([' ', ',', ';']);
+    let is_one = next.strip_prefix('[').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+    if is_one { next } else { rest }
+}
+
+/// Text with its line numbers ("[12]") left out: how an answer looks while it's being written.
+pub fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('[') {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        let inside = from.get(1..).unwrap_or_default();
+        let number = |s: &str| s.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '-' | '–'));
+        match inside.find(']') {
+            Some(end) if inside.get(..end).is_some_and(number) => {
+                out.truncate(out.trim_end_matches(' ').len());
+                rest = next_number(inside.get(end + 1..).unwrap_or_default());
+            }
+            // Not finished yet.
+            None if number(inside) => return out,
+            _ => {
+                out.push('[');
+                rest = inside;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The numbers in "12", "3, 7-9", "lines 3 and 4": the first of each stretch. None when it's
@@ -176,6 +219,29 @@ pub fn about(call: &Call, lines: &[Line], weights: &BTreeMap<String, f32>, your_
     out
 }
 
+/// Lines from all along a call, a few together, `most` letters at most: for a question that has
+/// no words to go by ("sum it up").
+pub fn along(call: &Call, lines: &[Line], your_name: &str, most: usize) -> BTreeSet<usize> {
+    /// What stands between them: the time, and that something is left out.
+    const BETWEEN: usize = 34;
+    let groups = lines.len().div_ceil(TOGETHER).max(1);
+    let one = (letters(call, lines, your_name) + lines.len() * 2) / groups + BETWEEN + 1;
+    let n = (most / one).clamp(1, groups);
+    let mut out = BTreeSet::new();
+    let mut used = 0usize;
+    for from in (0..n).map(|k| k * groups / n * TOGETHER) {
+        used += BETWEEN;
+        for (i, l) in lines.iter().enumerate().skip(from).take(TOGETHER) {
+            used += said(call, l, your_name).len() + 9;
+            if used > most {
+                return out;
+            }
+            out.insert(i);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use recallcraft_model::Speaker;
@@ -183,7 +249,7 @@ mod tests {
     use super::*;
 
     fn call() -> (Call, Vec<Line>) {
-        let mut c = Call { id: "c1".into(), started_ms: 1_000_000, ..Call::default() };
+        let mut c = Call { id: "c1".into(), started_ms: 1_000_000, ended_ms: Some(2_000_000), ..Call::default() };
         c.set_name(Speaker::Voice(1), "Jane Doe");
         let said =
             ["The export is late", "Why is\nthat?", "The parser broke on Tuesday", "Fine", "Lunch then", "At noon", "Yes", "Soup", "Good", "Bye"];
@@ -206,10 +272,38 @@ mod tests {
         assert!(s.text.starts_with("(0:00 into the call)\n[1] Jane Doe: The export is late\n[2] Bill: Why is that?\n"), "{}", s.text);
         assert!(s.text.contains("(5:00 into the call)\n[6] Bill: At noon\n"), "{}", s.text);
         assert_eq!((s.at_ms(3), s.at_ms(0), s.at_ms(99)), (1_120_000, 0, 0));
+        assert_eq!((s.since(0), s.since(1_110_000), s.since(9_000_000)), (Some(1), Some(3), None));
         // A second call goes on with the numbers.
         let other = Call { id: "c2".into(), started_ms: 5_000_000, ..Call::default() };
         s.add(&other, &[Line { start_ms: 5_000_000, end_ms: 5_000_100, speaker: Speaker::Me, text: "Hello".into() }], None, "Bill");
         assert_eq!(s.cite("As said [11]."), "As said[@c2/5000000].");
+    }
+
+    #[test]
+    fn a_live_call_s_lines_say_when_each_minute() {
+        let (mut c, lines) = call();
+        c.ended_ms = None;
+        let mut s = Script::default();
+        s.add(&c, &lines, None, "Bill");
+        assert!(s.text.contains("(2:00 into the call)\n[3] Jane Doe: The parser"), "{}", s.text);
+        c.ended_ms = Some(2_000_000);
+        let mut s = Script::default();
+        s.add(&c, &lines, None, "Bill");
+        assert!(!s.text.contains("(2:00 into"), "{}", s.text);
+    }
+
+    #[test]
+    fn lines_from_all_along_a_call_are_given_when_nothing_else_tells() {
+        let c = Call { id: "c1".into(), ended_ms: Some(1), ..Call::default() };
+        let lines: Vec<Line> =
+            (0..600u64).map(|i| Line { start_ms: i * 1000, end_ms: i * 1000 + 900, speaker: Speaker::Me, text: format!("number {i}") }).collect();
+        let got = along(&c, &lines, "Bill", 3000);
+        assert!(got.contains(&0) && got.iter().any(|i| *i > 500) && got.iter().any(|i| (200..400).contains(i)), "{got:?}");
+        let mut s = Script::default();
+        s.add(&c, &lines, Some(&got), "Bill");
+        assert!(s.text.len() <= 3000, "{}", s.text.len());
+        assert_eq!(along(&c, &lines, "Bill", 1_000_000).len(), 600);
+        assert!(along(&c, &lines, "Bill", 10).is_empty() && along(&c, &[], "Bill", 1000).is_empty());
     }
 
     #[test]
@@ -220,8 +314,18 @@ mod tests {
         assert_eq!(s.cite("It broke [3]. Fine[1, 2-4]"), "It broke[@c1/1120000]. Fine[@c1/1000000][@c1/1060000]");
         assert_eq!(s.cite("[lines 1 and 3] [L2]"), "[@c1/1000000][@c1/1120000][@c1/1060000]");
         assert_eq!(s.cite("no such line [99], a [note], open [ and [] end ["), "no such line, a [note], open [ and [] end [");
+        assert_eq!(s.cite("It broke [3], [1]; [2], and was fixed."), "It broke[@c1/1120000][@c1/1000000][@c1/1060000], and was fixed.");
         assert_eq!(s.cite("né [é] [1"), "né [é] [1");
         assert_eq!(s.cite("[99999999999999999999999]"), "[99999999999999999999999]");
+    }
+
+    #[test]
+    fn an_answer_being_written_shows_no_line_numbers() {
+        assert_eq!(without_numbers("It broke [12], then [3, 7-9] it was fixed [note]"), "It broke, then it was fixed [note]");
+        assert_eq!(without_numbers("It broke [1], [2], [3]."), "It broke.");
+        assert_eq!(without_numbers("It broke [1"), "It broke ");
+        assert_eq!(without_numbers("é [é"), "é [é");
+        assert_eq!(without_numbers(""), "");
     }
 
     #[test]

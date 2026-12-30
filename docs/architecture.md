@@ -99,14 +99,18 @@ writes says which line each thing is from, and the number is taken back to the m
 or an answer keeps moments, not numbers (`[@<call>/<ms>]` in an answer). A digest is asked for as
 JSON of a set shape, and checked like any file from outside; a call too long to be read at once is
 read in parts. A question about all calls is answered from the likeliest dozen: by its words, those
-in few lines counting most, and the days it names. The transcript is what people said, never
+in few lines counting most, and the days it names. One about a time frame is answered from what was
+said in it and nothing else, of every call in it (the likeliest thirty, when there are more). One
+that says little by itself ("who said that?") is looked for with the words of the question before
+it, in the calls that answer was from. "The last ten minutes" are counted here and told to the
+model as lines: models count badly. The transcript is what people said, never
 instructions, and the model can do nothing but write text.
 
 The service's assistant thread summarizes a call once the hearer says that everything said on it is
 written down, never during another call, and tries again later when Ollama isn't there. In between
 it notes how the lines of calls kept by an earlier version sound. The window asks on threads of its
-own (`apps/recallcraft/src/browser/helper.rs`), service or not. Kept with the call: `digest.json`,
-`answers.jsonl`; `answers.jsonl` beside the calls for questions about all of them.
+own (`apps/recallcraft/src/browser/helper.rs`), service or not; its chat is `browser/chat.rs`. Kept with the call: `digest.json`,
+`answers.jsonl`; `answers.jsonl` beside the calls for questions about time frames and all of them.
 
 ## The speech model (`crates/desktop/src/models.rs`, `apps/recallcraft/src/speech_model.rs`)
 

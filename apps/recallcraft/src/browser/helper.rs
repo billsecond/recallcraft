@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use recallcraft_assist::write_up::Step;
 use recallcraft_assist::{Model, Problem};
-use recallcraft_engine::assistant;
+use recallcraft_engine::assistant::{self, Frame};
 use recallcraft_model::Settings;
 use recallcraft_store::calls::CallStore;
 
@@ -17,7 +17,7 @@ use recallcraft_store::calls::CallStore;
 pub enum Target {
     /// A call's summary.
     Summary(String),
-    /// Questions about a call, or (`None`) about them all.
+    /// Questions about a call, or (`None`) about a time frame or them all.
     Questions(Option<String>),
 }
 
@@ -25,6 +25,8 @@ pub enum Target {
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
     pub question: String,
+    /// The time it's about, if it's about one.
+    pub frame: Option<Frame>,
     pub step: Step,
     /// The answer so far.
     pub text: String,
@@ -48,14 +50,14 @@ fn with<T>(p: &Mutex<Progress>, f: impl FnOnce(&mut Progress) -> T) -> T {
 }
 
 impl Helper {
-    /// Starts writing (nothing, when the same is being written already). `question` is for
-    /// [`Target::Questions`].
-    pub fn start(&mut self, target: Target, question: &str, calls: &Path, settings: &Settings, wake: &egui::Context) {
+    /// Starts writing (nothing, when the same is being written already). `question`, and the time
+    /// it's about, are for [`Target::Questions`].
+    pub fn start(&mut self, target: Target, question: &str, frame: Option<Frame>, calls: &Path, settings: &Settings, wake: &egui::Context) {
         if self.jobs.iter().any(|j| j.target == target && with(&j.progress, |p| p.done.is_none())) {
             return;
         }
         self.jobs.retain(|j| j.target != target);
-        let progress = Arc::new(Mutex::new(Progress { question: question.to_string(), ..Progress::default() }));
+        let progress = Arc::new(Mutex::new(Progress { question: question.to_string(), frame: frame.clone(), ..Progress::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         self.jobs.push(Job { target: target.clone(), progress: progress.clone(), stop: stop.clone() });
         let (calls, s, wake, question) = (CallStore::new(calls), settings.clone(), wake.clone(), question.to_string());
@@ -74,7 +76,10 @@ impl Helper {
                 })
                 .map(|_| ()),
                 Target::Questions(Some(id)) => assistant::ask_call(&calls, id, &s, &question, &mut so_far).map(|_| ()),
-                Target::Questions(None) => assistant::ask_all(&calls, &s, &question, &mut so_far).map(|_| ()),
+                Target::Questions(None) => match &frame {
+                    Some(f) => assistant::ask_frame(&calls, f, &s, &question, &mut so_far).map(|_| ()),
+                    None => assistant::ask_all(&calls, &s, &question, &mut so_far).map(|_| ()),
+                },
             };
             if let Err(e) = &r {
                 log::info!("the language model: {e}");
@@ -141,7 +146,7 @@ mod tests {
         let mut h = Helper::default();
         let t = Target::Summary("no-such-call".into());
         assert!(h.progress(&t).is_none());
-        h.start(t.clone(), "", &root, &Settings::default(), &egui::Context::default());
+        h.start(t.clone(), "", None, &root, &Settings::default(), &egui::Context::default());
         let started = Instant::now();
         while h.progress(&t).is_some_and(|p| p.done.is_none()) && started.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(5));

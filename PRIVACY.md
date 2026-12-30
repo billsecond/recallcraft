@@ -30,7 +30,7 @@ RecallCraft records sound around the clock, so it's built to keep that sound you
   which is this computer and can't be another: no other address can be set, no proxy is used and
   no redirect is followed. A model Ollama runs on its own computers ("cloud") is never used, even
   if you name it. The summary, the tasks, and your questions with their answers are kept in the
-  call's folder (questions about all calls beside them), and go when the call is deleted. Turn it
+  call's folder (questions about a time frame or all calls beside them), and go when the call is deleted. Turn it
   off in Settings › Summaries and questions; or only its writing a summary by itself. (The
   Flatpak has no network access, not even to this computer, so it has no summaries.)
 - **Nothing of what's recorded goes to the network.** No account, no cloud, no telemetry, no

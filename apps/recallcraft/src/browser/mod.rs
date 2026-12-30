@@ -1,7 +1,7 @@
 //! The window: the calls of the last days, each with its summary, tasks and topics, who spoke
 //! when, its transcript (as it's written, during a call) and its sound, to play back at any speed;
-//! questions about one call or all of them; the owner's tasks from every call; everything heard in
-//! the last two days; the settings; exports.
+//! a chat beside them, to ask about a call, a time frame or all of them; the owner's tasks from
+//! every call; everything heard in the last two days; the settings; exports.
 //!
 //! It reads what the service writes (the recording, the calls, `status.json`) and writes only the
 //! settings, what the owner changes in a call (its title, names, tasks done, keeping it, deleting
@@ -9,8 +9,8 @@
 //! started by the service (`recallcraft --window`), and tells it while it plays, so what it plays
 //! isn't written down as the others'.
 
-mod ask;
 mod call_view;
+mod chat;
 mod everything;
 mod export_dialog;
 mod helper;
@@ -19,6 +19,7 @@ mod recap;
 pub mod replay_bar;
 mod settings_page;
 mod style;
+mod tasks;
 mod waveform;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime};
 use recallcraft_audio::playback::{Mix, Player, RingSource};
 use recallcraft_desktop::icon::{self, Look};
 use recallcraft_desktop::{instance, logging, paths, settings as prefs};
+use recallcraft_engine::assistant::Frame;
 use recallcraft_engine::{Status, who};
 use recallcraft_model::{Call, Line, Settings, time};
 use recallcraft_store::Layout;
@@ -94,8 +96,6 @@ pub enum Page {
     /// The live call, else the latest call, else everything.
     Start,
     Call(String),
-    /// Questions about all the calls.
-    Ask,
     /// The owner's tasks from all the calls.
     Tasks,
     Everything,
@@ -135,13 +135,16 @@ pub enum Action {
     },
     /// Have a call's summary written.
     Summarize(String),
-    /// Ask about a call, or (`None`) all of them.
+    /// Open the chat, about this.
+    Chat(chat::About),
+    /// Ask about a call, or (`None`) a time frame or all of them.
     Ask {
         call: Option<String>,
+        frame: Option<Frame>,
         text: String,
     },
     StopAsking(Target),
-    /// Forget the questions asked about a call, or (`None`) all of them.
+    /// Forget the questions asked about a call, or (`None`) those about time frames and all calls.
     ClearAnswers(Option<String>),
     Note(String),
     /// Hand these to the service (Check now, Update now).
@@ -178,8 +181,8 @@ pub struct Browser {
     everything: everything::State,
     settings_state: settings_page::State,
     helper: Helper,
-    ask_all: ask::AskAll,
-    tasks: ask::Tasks,
+    chat: chat::Chat,
+    tasks: tasks::Tasks,
     /// Has the window drawn again when something written elsewhere is ready.
     wake: egui::Context,
     reader: RingReader,
@@ -240,8 +243,8 @@ impl Browser {
             everything: everything::State::default(),
             settings_state: settings_page::State::default(),
             helper: Helper::default(),
-            ask_all: ask::AskAll::default(),
-            tasks: ask::Tasks::default(),
+            chat: chat::Chat::default(),
+            tasks: tasks::Tasks::default(),
             wake,
             opening,
             hidden: false,
@@ -402,11 +405,10 @@ impl Browser {
         }
         let written = self.helper.tidy();
         self.open_call(written);
-        match self.page {
-            Page::Ask => self.ask_all.refresh(&self.calls, written),
-            Page::Tasks => self.tasks.refresh(&self.calls, &self.list),
-            _ => {}
+        if self.page == Page::Tasks {
+            self.tasks.refresh(&self.calls, &self.list);
         }
+        self.refresh_chat(written);
         let typed = self.search.trim().to_string();
         if typed != self.searched {
             if typed.chars().count() < 2 {
@@ -423,6 +425,21 @@ impl Browser {
         if self.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
             self.note = None;
         }
+    }
+
+    /// The call going on now, as the service has it.
+    fn live(&self) -> Option<&str> {
+        self.status.as_ref().filter(|s| s.in_call()).map(|s| s.call_id.as_str())
+    }
+
+    fn refresh_chat(&mut self, now: bool) {
+        if !self.chat.open {
+            return;
+        }
+        // (The call last opened stays the one shown while another page is.)
+        let shown = self.view.as_ref().map(|v| v.call.id.clone());
+        let live = self.live().map(str::to_string);
+        self.chat.refresh(&self.calls, shown.as_deref(), live.as_deref(), now);
     }
 
     /// Opens the page's call, or reads what's new of it (at once, when `now`). What's playing
@@ -512,15 +529,20 @@ impl Browser {
                     self.act(play);
                 }
             }
-            Action::Summarize(id) => self.helper.start(Target::Summary(id), "", &self.layout.calls(), &self.settings, &self.wake),
-            Action::Ask { call, text } => self.helper.start(Target::Questions(call), &text, &self.layout.calls(), &self.settings, &self.wake),
+            Action::Summarize(id) => self.helper.start(Target::Summary(id), "", None, &self.layout.calls(), &self.settings, &self.wake),
+            Action::Chat(about) => {
+                self.chat.open_about(about);
+                self.refresh_chat(true);
+            }
+            Action::Ask { call, frame, text } => {
+                self.helper.start(Target::Questions(call), &text, frame, &self.layout.calls(), &self.settings, &self.wake);
+            }
             Action::StopAsking(t) => self.helper.stop(&t),
             Action::ClearAnswers(call) => {
                 if let Err(e) = self.calls.clear_answers(call.as_deref()) {
                     self.note(format!("Couldn't clear them: {e}"));
                 }
-                self.ask_all.refresh(&self.calls, true);
-                self.open_call(true);
+                self.refresh_chat(true);
             }
             Action::Note(n) => self.note(n),
             Action::Tell(args) => {
@@ -541,12 +563,23 @@ impl Browser {
             ui.label(egui::RichText::new("RecallCraft").strong().size(17.0));
             ui.add_space(12.0);
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search what was said…").desired_width(260.0));
-            if !self.search.is_empty() && ui.small_button("✕").on_hover_text("Clear the search").clicked() {
+            if !self.search.is_empty() && ui.small_button("×").on_hover_text("Clear the search").clicked() {
                 self.search.clear();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.selectable_label(self.page == Page::Settings, "⚙ Settings").clicked() {
                     out.push(Action::Open(Page::Settings));
+                }
+                if self.settings.assistant {
+                    let r =
+                        ui.selectable_label(self.chat.open, "💬 Chat").on_hover_text("Ask about the call going on, one you open, or a time frame");
+                    if r.clicked() {
+                        if self.chat.open {
+                            self.chat.open = false;
+                        } else {
+                            out.push(Action::Chat(self.chat.wanted()));
+                        }
+                    }
                 }
                 let now = time::now_ms();
                 let s = self.settings.clone();
@@ -593,7 +626,7 @@ impl Browser {
                     let _ = std::process::Command::new(exe).arg("--tray").spawn();
                 }
                 ui.label(egui::RichText::new(text).small());
-                ui.label(egui::RichText::new("●").color(dot));
+                ui.label(egui::RichText::new("⏺").color(dot));
             });
         });
         out
@@ -660,8 +693,8 @@ impl Browser {
                 return;
             }
             if self.settings.assistant {
-                if ui.selectable_label(self.page == Page::Ask, "💬  Ask about your calls").clicked() {
-                    out.push(Action::Open(Page::Ask));
+                if ui.selectable_label(false, "💬  Ask about your calls").on_hover_text("All of them, or a time frame").clicked() {
+                    out.push(Action::Chat(chat::About::All));
                 }
                 if ui.selectable_label(self.page == Page::Tasks, "✔  Tasks from your calls").clicked() {
                     out.push(Action::Open(Page::Tasks));
@@ -695,7 +728,7 @@ impl Browser {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             if c.is_live() {
-                                ui.label(egui::RichText::new("●").color(style::RED)).on_hover_text("Going on now");
+                                ui.label(egui::RichText::new("⏺").color(style::RED)).on_hover_text("Going on now");
                             }
                             if c.keep {
                                 ui.label("📌").on_hover_text("Kept until you delete it");
@@ -789,6 +822,19 @@ impl eframe::App for Browser {
             ui.add_space(4.0);
             actions.extend(self.call_list(ui));
         });
+        if self.chat.open {
+            egui::Panel::right("chat").resizable(true).default_size(360.0).min_size(260.0).max_size(700.0).show(ui, |ui| {
+                ui.add_space(4.0);
+                let around = chat::Around {
+                    list: &self.list,
+                    shown: self.view.as_ref().map(|v| v.call.id.as_str()),
+                    live: self.status.as_ref().filter(|s| s.in_call()).map(|s| s.call_id.as_str()),
+                    settings: &self.settings,
+                    helper: &self.helper,
+                };
+                actions.extend(self.chat.show(ui, &around));
+            });
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(e) = &self.player_error {
                 ui.colored_label(style::AMBER, format!("Playback isn't possible: {e}"));
@@ -808,7 +854,6 @@ impl eframe::App for Browser {
                 Page::Everything => {
                     actions.extend(everything::show(ui, &mut self.everything, &mut self.reader, &self.settings, &self.list, self.player.as_ref()));
                 }
-                Page::Ask => actions.extend(self.ask_all.show(ui, &self.list, &self.settings, &self.helper)),
                 Page::Tasks => actions.extend(self.tasks.show(ui, &self.calls)),
                 Page::Call(_) | Page::Start => {
                     if let Some(v) = self.view.as_mut() {

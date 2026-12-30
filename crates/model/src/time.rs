@@ -54,6 +54,29 @@ pub fn weekday(ms: u64) -> &'static str {
     zoned(ms).map(|z| weekday_name(z.weekday())).unwrap_or_default()
 }
 
+/// How many days ago Monday was, on a moment's day (0 on a Monday).
+pub fn days_since_monday(ms: u64) -> u32 {
+    zoned(ms).and_then(|z| u32::try_from(z.weekday().to_monday_zero_offset()).ok()).unwrap_or(0)
+}
+
+/// When the day `back` days before a moment's day began (0 when there's no telling).
+pub fn day_start(ms: u64, back: u32) -> u64 {
+    let start = || {
+        let z = zoned(ms)?;
+        let day = z.date().checked_sub(jiff::Span::new().try_days(i64::from(back)).ok()?).ok()?;
+        u64::try_from(day.to_zoned(z.time_zone().clone()).ok()?.timestamp().as_millisecond()).ok()
+    };
+    start().unwrap_or(0)
+}
+
+/// The moment a local date (`2026-11-24`) and time (`14:05`) say; none when they aren't ones.
+pub fn at_local(date: &str, clock: &str) -> Option<u64> {
+    let (h, m) = clock.trim().split_once(':')?;
+    let clock = jiff::civil::Time::new(h.parse().ok()?, m.parse().ok()?, 0, 0).ok()?;
+    let date: jiff::civil::Date = date.trim().parse().ok()?;
+    u64::try_from(date.to_datetime(clock).to_zoned(jiff::tz::TimeZone::system()).ok()?.timestamp().as_millisecond()).ok()
+}
+
 /// A day heading for the call list: Today, Yesterday, `Monday 24 November`.
 pub fn day_heading(ms: u64, now_ms: u64) -> String {
     let (Some(z), Some(now)) = (zoned(ms), zoned(now_ms)) else { return String::new() };
@@ -110,6 +133,23 @@ mod tests {
         assert_eq!(duration_words(12 * 60_000), "12 min");
         assert_eq!(duration_words(65 * 60_000), "1 h 05 min");
         assert_eq!(subtitle_time(3_723_456, ','), "01:02:03,456");
+    }
+
+    #[test]
+    fn days_begin_at_midnight_and_a_written_time_is_read_back() {
+        let n = now_ms();
+        let today = day_start(n, 0);
+        assert!(today <= n && n - today < 26 * 3_600_000);
+        assert_eq!((local_date(today), local_time(today).as_str()), (local_date(n), "00:00"));
+        assert_eq!(day_heading(day_start(n, 1), n), "Yesterday");
+        assert_eq!(weekday(day_start(n, days_since_monday(n))), "Monday");
+        assert_eq!((day_start(n, u32::MAX), day_start(u64::MAX, 0), days_since_monday(u64::MAX)), (0, 0, 0));
+        assert_eq!(at_local(&local_date(n), &local_time(n)), Some(n / 60_000 * 60_000));
+        assert_eq!(at_local(&local_date(n), "0:00"), Some(today));
+        for (d, c) in [("", ""), ("2026-13-01", "9:00"), ("2026-11-24", "25:00"), ("2026-11-24", "9"), ("2026-11-24", "é:0"), ("1900-01-01", "9:00")]
+        {
+            assert_eq!(at_local(d, c), None, "{d} {c}");
+        }
     }
 
     #[test]
