@@ -1,7 +1,14 @@
-## RecallCraft 0.6
+## RecallCraft 0.7
 
-The last two days of what you heard and said, every call written down as it happens, all on your own computer.
+The last two days of what you heard and said, every call written down as it happens, and now what each one came to, all on your own computer.
 
+**New in 0.7**
+
+- **Each call in short.** Once a call has ended, RecallCraft writes what it was about, your tasks and everyone else's, what was decided, what was left open, and the topics in turn. Each has the moment it's from: click it to go there. **Who spoke** shows each person's part along the call, and **Tasks from your calls** lists what you said you'd do on any of them, to tick off. For a call from before the update, open it and choose **Summarize this call**.
+- **Chat.** Ask about the call you've opened, the call going on now ("What did I miss in the last ten minutes?"), a time frame (today, this week, or from one time to another) or all your calls. Ask on from an answer ("Who said that?"). Answers link to the moments they're from. A language model can miss things and get things wrong, most of all across many calls, so look at the moment when it matters.
+- **Both need Ollama, and stay on your computer.** Summaries and answers are written by a language model in [Ollama](https://ollama.com), which you install yourself, with a model of your choosing. RecallCraft only ever talks to it on this computer, and never uses a model that Ollama runs elsewhere. Without Ollama, everything else works as before.
+- **Names line by line.** Each line of a transcript now gets its own name, from who the meeting app showed speaking and how the line sounds; before, a whole voice got one name, right or wrong. A line that can't be told stays *Speaker 2* rather than get a guessed name, so some calls show fewer names than before, and names on calls you already have may change. Turning on the app's live captions helps most.
+- **Put one line right.** Click a name to change it everywhere on the call, or right-click a line to change just that one. Your word is never replaced.
 **New in 0.6.4**
 
 - **The one person unmuted is the one talking.** Teams doesn't show who's talking, but it does show who's muted. When everyone else on the call is muted but one person, what's heard from the others' side just then is theirs, and that voice is named after them. That suits a stand-up, where people unmute to speak.
@@ -40,7 +47,7 @@ The last two days of what you heard and said, every call written down as it happ
 - **Names from the meeting app.** During a call, RecallCraft reads the meeting app's window the way a screen reader does. It sees who's on the call, who the app shows speaking, and who said each line in the app's live captions. A voice whose lines keep coming while the app shows the same person speaking is named after them, so *Speaker 2* becomes *Jane Doe*. A name you gave is never replaced. The call's page lists who the app showed in the meeting, and search finds calls by those names. Turning on the app's live captions helps. Turn it off in Settings › Calls.
 - **`recallcraft-cli call-window`**, run during a call, shows what the meeting app's window tells RecallCraft. It's for when names don't appear.
 
-**Coming from 0.3, 0.4, 0.5 or 0.6:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.6 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
+**Coming from 0.3, 0.4, 0.5 or 0.6:** RecallCraft offers this update by itself (or choose Check for Updates… in the tray). **Coming from 0.2:** 0.2 can't update itself, so install 0.7 over it once (the MSI upgrades it in place; for the portable zip, unzip over the old folder). From then on, updates come to you.
 
 **New in 0.3**
 
@@ -61,7 +68,7 @@ The last two days of what you heard and said, every call written down as it happ
 - **Live transcript.** Whisper runs on your computer, in a program of its own at below-normal priority, only on what's said during calls; the others are told apart by their voices.
 - **Replay** the last 30 seconds at 1.5× (Ctrl+Alt+R), **browse** the calls by day, **search** what was said, and **export** the sound (WAV, stereo WAV, Opus) and the transcript (text, Markdown, SubRip, WebVTT, JSON).
 
-**Early alpha.** The foundations are in place and tested; see the [README](https://github.com/GITHUB_REPOSITORY#readme) and the roadmap for what's next. **In many places everyone on a call must agree to it being recorded: that is yours to arrange.** Nothing you record leaves your computer: there's no account, no cloud, no telemetry. The only network requests are the update check, which asks GitHub for the latest release and sends nothing about you (turn it off in Settings › Updates), and a larger speech model if you choose one.
+**Early alpha.** The foundations are in place and tested; see the [README](https://github.com/GITHUB_REPOSITORY#readme) and the roadmap for what's next. **In many places everyone on a call must agree to it being recorded: that is yours to arrange.** Nothing you record leaves your computer: there's no account, no cloud, no telemetry. The only network requests are the update check, which asks GitHub for the latest release and sends nothing about you (turn it off in Settings › Updates), and a larger speech model if you choose one. Summaries and answers are asked of Ollama on this computer, never over the network.
 
 RecallCraft for Windows, macOS, Linux and FreeBSD. Every file is listed with its SHA-256 in `SHA256SUMS.txt`. **Windows is where RecallCraft records both sides of a call and finds calls on its own;** on macOS, Linux and FreeBSD it records the microphone, and the rest isn't done there yet.
 
