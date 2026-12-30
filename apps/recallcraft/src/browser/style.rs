@@ -2,14 +2,13 @@
 //! person.
 
 use egui::Color32;
-use recallcraft_model::Speaker;
 
 pub const INDIGO: Color32 = Color32::from_rgb(0x3B, 0x4C, 0xCA);
 pub const RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 pub const AMBER: Color32 = Color32::from_rgb(0xE0, 0x9A, 0x1B);
 pub const TEAL: Color32 = Color32::from_rgb(0x0E, 0x9C, 0x8B);
 
-const VOICES: [Color32; 8] = [
+const PEOPLE: [Color32; 8] = [
     Color32::from_rgb(0x0E, 0x9C, 0x8B),
     Color32::from_rgb(0xD9, 0x6C, 0x1E),
     Color32::from_rgb(0x9C, 0x3B, 0xC9),
@@ -20,20 +19,21 @@ const VOICES: [Color32; 8] = [
     Color32::from_rgb(0x5D, 0x6B, 0x7A),
 ];
 
-/// A person's colour.
-pub fn speaker(s: Speaker, dark: bool) -> Color32 {
-    let c = match s {
-        Speaker::Me => {
-            if dark {
-                Color32::from_rgb(0x8E, 0x9B, 0xF5)
-            } else {
-                INDIGO
-            }
-        }
-        Speaker::Others => TEAL,
-        Speaker::Voice(n) => VOICES.get(usize::from(n.saturating_sub(1)) % VOICES.len()).copied().unwrap_or(TEAL),
-    };
-    if dark && !matches!(s, Speaker::Me) { c.gamma_multiply(1.25) } else { c }
+/// The owner's colour.
+pub fn me(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(0x8E, 0x9B, 0xF5) } else { INDIGO }
+}
+
+/// The colour of one of the others, the first being 0.
+pub fn person(nth: usize, dark: bool) -> Color32 {
+    let c = PEOPLE.get(nth % PEOPLE.len()).copied().unwrap_or(TEAL);
+    if dark { c.gamma_multiply(1.25) } else { c }
+}
+
+/// Text to be read rather than glanced at: a little stronger than the window's labels.
+pub fn reading(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    v.widgets.noninteractive.fg_stroke.color = if v.dark_mode { Color32::from_gray(205) } else { Color32::from_gray(40) };
 }
 
 pub fn setup(ctx: &egui::Context) {

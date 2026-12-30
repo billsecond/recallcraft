@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use egui::{RichText, Sense, vec2};
 use recallcraft_audio::playback::Player;
-use recallcraft_model::{Call, Settings, Speaker, Stream, time};
+use recallcraft_model::{Call, Settings, Stream, time};
 use recallcraft_store::ring::{RingReader, SILENT_DB};
 
 use super::waveform::{self, Labels, Span, Wave};
@@ -131,7 +131,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut State, reader: &mut RingReader, settings
                         p.rect_filled(
                             egui::Rect::from_min_size(egui::pos2(x, rect.top() + 1.0), vec2(w - 1.0, 11.0)),
                             1.0,
-                            style::speaker(Speaker::Me, dark).gamma_multiply(sa),
+                            style::me(dark).gamma_multiply(sa),
                         );
                     }
                     if sb > 0.0 {

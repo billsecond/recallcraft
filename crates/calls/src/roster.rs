@@ -18,6 +18,8 @@
 
 use std::collections::BTreeMap;
 
+use recallcraft_model::people::clean_person;
+
 /// One element of the meeting window, as UI Automation describes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Element {
@@ -262,6 +264,8 @@ pub fn person_name(text: &str) -> Option<String> {
         }
         t = before.to_string();
     }
+    // "Jane Doe External unfamiliar", as Teams shows people from outside.
+    let t = clean_person(&t);
     let t = t.trim().trim_end_matches(',').trim();
     let words: Vec<&str> = t.split(' ').filter(|w| !w.is_empty()).collect();
     if words.is_empty() || words.len() > 5 || t.chars().count() < 2 || t.chars().count() > 60 {
@@ -896,6 +900,23 @@ mod tests {
         assert_eq!(s.own, vec!["Alex Morgan"]);
         assert_eq!(person_name("Live Caption, Caption Settings"), None);
         assert_eq!(person_name("Caption window height"), None);
+    }
+
+    #[test]
+    fn people_from_outside_are_named_without_what_teams_says_of_them() {
+        // As Teams laid out a real call with someone from outside (names made up): the words come
+        // straight after the name, and were taken for part of it.
+        let window = [
+            el(0, "Window", "Jane Doe | contoso.com | alex@contoso.com | Microsoft Teams"),
+            el(20, "Image", "Myself video, Alex Morgan, Unmuted, video is on, Fill frame, Has context menu"),
+            el(23, "MenuItem", "Jane Doe External unfamiliar, video is on, muted, Context menu is available"),
+            el(19, "TreeItem", "Jane Doe External unfamiliar, Muted"),
+            el(19, "TreeItem", "Lee, Ann External, Unmuted"),
+        ];
+        let s = read(&window);
+        assert_eq!(s.people, vec!["Alex Morgan", "Jane Doe", "Lee, Ann"]);
+        assert_eq!(s.muted, vec!["Jane Doe"]);
+        assert_eq!(person_name("External"), None);
     }
 
     #[test]

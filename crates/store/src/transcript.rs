@@ -1,18 +1,19 @@
 //! A call's transcript as text: plain, Markdown, subtitles (SubRip, WebVTT) or JSON. Times are
 //! from the start of the call.
 
-use recallcraft_model::{Call, Line, Speaker, TranscriptFormat, time};
+use recallcraft_model::{Call, Line, TranscriptFormat, time};
 use serde_json::json;
 
 /// The people who spoke, in the order they first did.
 pub fn people(call: &Call, lines: &[Line], your_name: &str) -> Vec<String> {
-    let mut seen: Vec<Speaker> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for l in lines {
-        if !seen.contains(&l.speaker) {
-            seen.push(l.speaker);
+        let n = call.line_name(l, your_name);
+        if !seen.contains(&n) {
+            seen.push(n);
         }
     }
-    seen.into_iter().map(|s| call.speaker_name(s, your_name)).collect()
+    seen
 }
 
 fn offset(call: &Call, ms: u64) -> u64 {
@@ -33,7 +34,7 @@ fn one_line(t: &str) -> String {
 }
 
 pub fn render(format: TranscriptFormat, call: &Call, lines: &[Line], your_name: &str) -> String {
-    let name = |l: &Line| call.speaker_name(l.speaker, your_name);
+    let name = |l: &Line| call.line_name(l, your_name);
     match format {
         TranscriptFormat::Text => {
             let (title, when, who) = heading(call, lines, your_name);
@@ -53,14 +54,14 @@ pub fn render(format: TranscriptFormat, call: &Call, lines: &[Line], your_name: 
             if !who.is_empty() {
                 s.push_str(&format!("**People:** {who}\n\n"));
             }
-            let mut last: Option<Speaker> = None;
+            let mut last: Option<String> = None;
             for l in lines {
-                if last == Some(l.speaker) {
+                if last.as_ref() == Some(&name(l)) {
                     s.push_str(&format!("{}\n\n", one_line(&l.text)));
                 } else {
                     s.push_str(&format!("**{}** · {}\n{}\n\n", name(l), time::clock(offset(call, l.start_ms)), one_line(&l.text)));
                 }
-                last = Some(l.speaker);
+                last = Some(name(l));
             }
             s
         }
@@ -121,6 +122,8 @@ pub fn render(format: TranscriptFormat, call: &Call, lines: &[Line], your_name: 
 
 #[cfg(test)]
 mod tests {
+    use recallcraft_model::Speaker;
+
     use super::*;
 
     fn sample() -> (Call, Vec<Line>) {

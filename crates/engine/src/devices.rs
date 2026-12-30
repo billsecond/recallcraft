@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use recallcraft_audio::capture::{Capture, Mic, Source};
 use recallcraft_audio::{Block, devices as audio_devices};
 use recallcraft_calls::{CallApp, Detector, Event, Observation, Rules, apps, probe, titles};
-use recallcraft_model::{Call, MicMode, RecordMode, Settings, Speaker, time};
+use recallcraft_model::{Call, MicMode, RecordMode, Settings, time};
 use recallcraft_store::Layout;
 use recallcraft_store::calls::{CallStore, new_id};
 
@@ -186,15 +186,7 @@ fn close_stale(calls: &CallStore) {
 
 /// Changes a call as it is on disk now (the window may have changed it meanwhile).
 fn update_call(calls: &CallStore, id: &str, f: impl FnOnce(&mut Call)) -> Option<Call> {
-    let mut c = calls.load(id)?;
-    let before = c.clone();
-    f(&mut c);
-    if c != before
-        && let Err(e) = calls.save(&c)
-    {
-        log::warn!("saving call {id}: {e}");
-    }
-    Some(c)
+    calls.update(id, f).inspect_err(|e| log::warn!("saving call {id}: {e}")).ok().flatten()
 }
 
 fn titles_by_app(procs: &probe::Processes) -> HashMap<String, Vec<String>> {
@@ -323,11 +315,12 @@ pub fn run(shared: &Shared, layout: &Layout, own_exe: &str, tx: Sender<Block>, h
                 if let Some(t) = &title
                     && !call.titled_by_owner
                 {
+                    // (Who's on it, when the title says, is worked out with the rest: `who`.)
                     call.title = t.clone();
-                    // A one-to-one call's title names who it's with: their side is them.
-                    if let Some(person) = titles::person(t).filter(|p| !titles::is_own(p, &s.your_name, &own)) {
-                        call.names.entry(Speaker::Others.key()).or_insert_with(|| person.clone());
-                        call.names.entry(Speaker::Voice(1).key()).or_insert(person);
+                }
+                for o in &own {
+                    if !call.own.contains(o) {
+                        call.own.push(o.clone());
                     }
                 }
             });

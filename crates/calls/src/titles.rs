@@ -2,7 +2,10 @@
 //!
 //! The meeting window is the one that appeared when the call started (an app's main window was
 //! there before); its title is cleaned of the app's name. A title like "Call with Ann Lee", or
-//! one that is just a person's name (a one-to-one call), names the other person.
+//! one that is just a person's name (a one-to-one call), names the other person. What a person's
+//! name looks like is [`recallcraft_model::people`]'s.
+
+pub use recallcraft_model::people::{first_last, is_own, looks_like_a_name, person};
 
 /// What browsers and apps put after a window's title.
 const SUFFIXES: &[&str] = &[
@@ -136,31 +139,6 @@ pub fn own_names(titles: &[String]) -> Vec<String> {
     out
 }
 
-/// A name in lower case, first name first: "Doe, Jane" is "jane doe".
-pub fn first_last(name: &str) -> String {
-    let n = name.trim().to_lowercase();
-    match n.split_once(',') {
-        Some((last, first)) if !first.trim().is_empty() && !first.contains(',') => format!("{} {}", first.trim(), last.trim()),
-        _ => n,
-    }
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-/// Whether a name is the owner's (`your_name` from the settings, or one of [`own_names`]), as
-/// "Jane Doe" or "Doe, Jane".
-pub fn is_own(name: &str, your_name: &str, own: &[String]) -> bool {
-    let n = first_last(name);
-    let first = n.split_whitespace().next().unwrap_or_default().to_string();
-    !n.is_empty()
-        && ((!your_name.trim().is_empty() && n == first_last(your_name))
-            || own
-                .iter()
-                .map(|o| first_last(o))
-                .any(|o| o == n || (o.split_whitespace().count() > 1 && o.starts_with(&format!("{first} ")) && n.split_whitespace().count() == 1)))
-}
-
 /// The meeting's title: of the app's windows during the call (`during`), the best of those that
 /// say something: one that wasn't there before the call (`before`), and one that names a person
 /// other than the owner, first.
@@ -200,111 +178,6 @@ pub fn browser_app(title: &str) -> Option<&'static str> {
         ("discord", "Discord"),
     ];
     services.iter().find(|(k, _)| t.starts_with(k) || t.contains(&format!(" {k}")) || t.contains(&format!("| {k}"))).map(|(_, n)| *n)
-}
-
-/// Words a meeting's title has that a person's name doesn't.
-const MEETING_WORDS: &[&str] = &[
-    "meeting",
-    "sync",
-    "standup",
-    "stand-up",
-    "review",
-    "call",
-    "weekly",
-    "daily",
-    "team",
-    "1:1",
-    "huddle",
-    "planning",
-    "retro",
-    "demo",
-    "interview",
-    "chat",
-    "update",
-    "check-in",
-    "catch",
-    "catchup",
-    "catch-up",
-    "scrum",
-    "development",
-    "dev",
-    "devops",
-    "updates",
-    "discussion",
-    "deployment",
-    "release",
-    "status",
-    "design",
-    "strategy",
-    "brainstorm",
-    "onboarding",
-    "support",
-    "patching",
-    "security",
-    "board",
-    "project",
-    "sprint",
-    "kickoff",
-    "all-hands",
-    "webinar",
-    "training",
-    "session",
-    "workshop",
-    "office",
-    "hours",
-    "general",
-    "random",
-    "channel",
-    "meet",
-    "zoom",
-    "teams",
-    "slack",
-    "discord",
-    "with",
-    "and",
-    "the",
-    "for",
-    "&",
-];
-
-/// Whether some text looks like a person's name: two or three words, each starting with a
-/// capital, letters (and `'-.`) only.
-pub fn looks_like_a_name(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if !(2..=4).contains(&words.len()) || text.len() > 48 {
-        return false;
-    }
-    words.iter().all(|w| {
-        let lower = w.to_lowercase();
-        w.chars().next().is_some_and(char::is_uppercase)
-            && w.chars().all(|c| c.is_alphabetic() || "'-.".contains(c))
-            && !MEETING_WORDS.contains(&lower.as_str())
-    })
-}
-
-/// The other person's name, when a one-to-one call's title says it.
-pub fn person(title: &str) -> Option<String> {
-    // "(External)", "(Guest)" and the like aren't part of the name.
-    let t = title.split(" (").next().unwrap_or_default().trim();
-    for p in [
-        "Call with ",
-        "call with ",
-        "Meeting with ",
-        "Huddle with ",
-        "Chat with ",
-        "Video call with ",
-        "Audio call with ",
-        "Calling ",
-        "In a call with ",
-    ] {
-        if let Some(rest) = t.strip_prefix(p) {
-            let name = rest.split([',', '|', '(']).next().unwrap_or_default().trim();
-            return looks_like_a_name(name)
-                .then(|| name.to_string())
-                .or_else(|| (name.split_whitespace().count() == 1 && name.len() > 1).then(|| name.to_string()));
-        }
-    }
-    looks_like_a_name(t).then(|| t.to_string())
 }
 
 #[cfg(test)]

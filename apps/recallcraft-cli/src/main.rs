@@ -6,13 +6,18 @@
 //! recallcraft-cli export <call|latest> [--audio mixed|stereo|separate|opus|none]
 //!                        [--transcript text,md,srt,vtt,json] [--out <folder>]
 //! recallcraft-cli search <words…> [--json]           calls where they were said
+//! recallcraft-cli digest <call|latest> [--again] [--json]
+//!                                                    a call in short: summary, tasks, topics
+//! recallcraft-cli ask <call|latest|all> <question…>  an answer from what was said
 //! recallcraft-cli status                             what the service is doing
 //! recallcraft-cli hear <file.wav> [--model <file>]   write down what's said in a WAV file
 //! recallcraft-cli call-window [--app <program.exe>]  what the call app's window tells screen
 //!                                                    readers, and who RecallCraft finds in it
 //! ```
 //!
-//! It reads the folders the settings name; it never records anything itself. `call-window`
+//! It reads the folders the settings name; it never records anything itself. `digest` and `ask`
+//! use a language model in Ollama on this computer, and keep what it writes with the call.
+//! `call-window`
 //! prints what the meeting app's window says (names, maybe chat): it stays on this computer
 //! unless you share it.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -22,7 +27,8 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
 use recallcraft_desktop::{models, paths, settings as prefs, version};
-use recallcraft_model::{AudioExport, Call, TranscriptFormat, time};
+use recallcraft_engine::{assistant, who};
+use recallcraft_model::{AudioExport, Call, Line, TranscriptFormat, digest, time};
 use recallcraft_store::calls::CallStore;
 use recallcraft_store::export::{self, Export};
 use recallcraft_store::ring::RingReader;
@@ -32,6 +38,8 @@ const USAGE: &str = "usage: recallcraft-cli calls [--json]
        recallcraft-cli transcript <call|latest> [--format text|md|srt|vtt|json]
        recallcraft-cli export <call|latest> [--audio mixed|stereo|separate|opus|none] [--transcript text,md,…] [--out <folder>]
        recallcraft-cli search <words…> [--json]
+       recallcraft-cli digest <call|latest> [--again] [--json]
+       recallcraft-cli ask <call|latest|all> <question…>
        recallcraft-cli status
        recallcraft-cli hear <file.wav> [--model <file.gguf>]
        recallcraft-cli call-window [--app <program.exe>]
@@ -92,6 +100,12 @@ fn find(calls: &CallStore, which: &str) -> Result<Call, String> {
     calls.load(which).ok_or_else(|| format!("no call {which} (recallcraft-cli calls lists them)"))
 }
 
+/// A call and its lines, with who said each worked out.
+fn open(calls: &CallStore, which: &str, your_name: &str) -> Result<(Call, Vec<Line>), String> {
+    let id = find(calls, which)?.id;
+    who::open(calls, &id, your_name).ok_or_else(|| "the call is gone".to_string())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let settings = prefs::load();
     let layout = Layout::new(paths::data_dir(&settings));
@@ -120,15 +134,15 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("transcript") => {
-            let call = find(&calls, args.get(1).ok_or(USAGE)?)?;
+            let (call, lines) = open(&calls, args.get(1).ok_or(USAGE)?, &settings.your_name)?;
             let format = option(args, "--format")
                 .map_or(Some(TranscriptFormat::Text), |f| TranscriptFormat::from_name(&f))
                 .ok_or("--format is text, md, srt, vtt or json")?;
-            print!("{}", transcript::render(format, &call, &calls.lines(&call.id), &settings.your_name));
+            print!("{}", transcript::render(format, &call, &lines, &settings.your_name));
             Ok(())
         }
         Some("export") => {
-            let call = find(&calls, args.get(1).ok_or(USAGE)?)?;
+            let (call, lines) = open(&calls, args.get(1).ok_or(USAGE)?, &settings.your_name)?;
             let mut s = settings.export.clone();
             if let Some(a) = option(args, "--audio") {
                 s.audio = match a.as_str() {
@@ -148,7 +162,6 @@ fn run(args: &[String]) -> Result<(), String> {
                     .collect::<Result<_, _>>()?;
             }
             let folder = option(args, "--out").map_or_else(|| paths::exports_dir(&settings), PathBuf::from);
-            let lines = calls.lines(&call.id);
             let now = time::now_ms();
             let job = Export {
                 call: &call,
@@ -177,16 +190,46 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             for (c, hits) in found {
+                let c = who::open(&calls, &c.id, &settings.your_name).map_or(c, |(c, _)| c);
                 println!("{}  {}", c.id, c.display_title());
                 for h in hits.iter().take(5) {
-                    println!(
-                        "    [{}] {}: {}",
-                        time::clock(h.start_ms.saturating_sub(c.started_ms)),
-                        c.speaker_name(h.speaker, &settings.your_name),
-                        h.text
-                    );
+                    println!("    [{}] {}: {}", time::clock(h.start_ms.saturating_sub(c.started_ms)), c.line_name(h, &settings.your_name), h.text);
                 }
             }
+            Ok(())
+        }
+        Some("digest") => {
+            let call = find(&calls, args.get(1).ok_or(USAGE)?)?;
+            let kept = calls.digest(&call).filter(|_| !args.iter().any(|a| a == "--again"));
+            let d = match kept {
+                Some(d) => d,
+                None => assistant::summarize(&calls, &call.id, &settings, &mut |_| true).map_err(|e| e.to_string())?,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&d).map_err(|e| e.to_string())?);
+            } else {
+                print!("{}", d.markdown(&call.display_title(), |ms| time::clock(ms.saturating_sub(call.started_ms))));
+            }
+            Ok(())
+        }
+        Some("ask") => {
+            let which = args.get(1).ok_or(USAGE)?;
+            let question = args.iter().skip(2).map(String::as_str).collect::<Vec<_>>().join(" ");
+            if question.trim().is_empty() {
+                return Err(USAGE.into());
+            }
+            let a = if which == "all" {
+                assistant::ask_all(&calls, &settings, &question, &mut |_| true)
+            } else {
+                assistant::ask_call(&calls, &find(&calls, which)?.id, &settings, &question, &mut |_| true)
+            };
+            let answer = a.map_err(|e| e.to_string())?.answer;
+            let said = digest::plain(&answer, |id, ms| {
+                let Some(c) = calls.load(id) else { return String::new() };
+                let clock = time::clock(ms.saturating_sub(c.started_ms));
+                if which == "all" { format!(" ({}, {clock})", c.display_title()) } else { format!(" ({clock})") }
+            });
+            println!("{said}");
             Ok(())
         }
         Some("status") => {
@@ -201,6 +244,9 @@ fn run(args: &[String]) -> Result<(), String> {
                         println!("call: {} ({}, since {})", s.call_title, s.call_app, time::local_time(s.call_started_ms));
                     }
                     println!("hearing: {} ({:.0} s waiting)", s.hearer, s.waiting_s);
+                    if !s.summarizing.is_empty() {
+                        println!("summarizing: {}", s.summarizing);
+                    }
                     for p in s.problems {
                         println!("problem: {p}");
                     }

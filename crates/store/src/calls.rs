@@ -4,15 +4,25 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use recallcraft_model::call::slug;
-use recallcraft_model::{Call, Line, Spoken, time};
+use recallcraft_model::{Answer, Call, Digest, Line, Spoken, time};
 
 const CALL: &str = "call.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
 /// Who the meeting app showed speaking, and when.
 const SPEAKING: &str = "speaking.jsonl";
 const MAX_SPEAKING: u64 = 8 * 1024 * 1024;
+/// How each line sounds (written by the engine's `who`).
+pub const PRINTS: &str = "prints.jsonl";
+/// The call in short, and the questions asked about it.
+const DIGEST: &str = "digest.json";
+const ANSWERS: &str = "answers.jsonl";
+const MAX_DIGEST: u64 = 4 * 1024 * 1024;
+/// The most questions and answers read, the latest.
+const MAX_ANSWERS: usize = 500;
 /// The largest call file or transcript read.
 const MAX_CALL: u64 = 1024 * 1024;
 const MAX_TRANSCRIPT: u64 = 64 * 1024 * 1024;
@@ -29,6 +39,9 @@ pub fn new_id(started_ms: u64, app: &str) -> String {
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
+
+/// One change to a call's file at a time: several of the service's threads change it.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
 pub struct CallStore {
@@ -84,6 +97,84 @@ impl CallStore {
         std::fs::create_dir_all(&dir)?;
         let json = serde_json::to_string_pretty(call).map_err(std::io::Error::other)?;
         crate::write_atomic(&dir.join(CALL), json.as_bytes())
+    }
+
+    /// Changes a call as it is on disk now, one change at a time, and writes it if that changed
+    /// anything. Returns it as it is then.
+    pub fn update(&self, id: &str, f: impl FnOnce(&mut Call)) -> std::io::Result<Option<Call>> {
+        let _one = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut c) = self.load(id) else { return Ok(None) };
+        let before = c.clone();
+        f(&mut c);
+        c.said_by.clear();
+        if c != before {
+            self.save(&c)?;
+        }
+        Ok(Some(c))
+    }
+
+    /// Says when anything of a call changes: its files' sizes and times.
+    pub fn stamp(&self, id: &str) -> Vec<(u64, u128)> {
+        let Some(dir) = self.dir(id) else { return Vec::new() };
+        [CALL, TRANSCRIPT, SPEAKING, DIGEST, ANSWERS, PRINTS]
+            .iter()
+            .map(|f| {
+                let Ok(m) = std::fs::metadata(dir.join(f)) else { return (0, 0) };
+                let at = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
+                (m.len(), at)
+            })
+            .collect()
+    }
+
+    /// A call in short, if it's been written.
+    pub fn digest(&self, call: &Call) -> Option<Digest> {
+        let path = self.dir(&call.id)?.join(DIGEST);
+        if std::fs::metadata(&path).ok()?.len() > MAX_DIGEST {
+            return None;
+        }
+        let d: Digest = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).inspect_err(|e| log::warn!("{}: {e}", path.display())).ok()?;
+        Some(d.checked(call.started_ms, call.end_or(time::now_ms())))
+    }
+
+    /// Writes a call in short (a call deleted meanwhile isn't brought back).
+    pub fn save_digest(&self, id: &str, d: &Digest) -> std::io::Result<()> {
+        let dir = self.dir(id).filter(|d| d.join(CALL).exists()).ok_or_else(|| std::io::Error::other("the call is gone"))?;
+        let json = serde_json::to_string_pretty(d).map_err(std::io::Error::other)?;
+        crate::write_atomic(&dir.join(DIGEST), json.as_bytes())
+    }
+
+    /// The questions asked, and their answers, in order: about a call, or (`None`) about them all.
+    pub fn answers(&self, id: Option<&str>) -> Vec<Answer> {
+        let Some(path) = self.answers_file(id) else { return Vec::new() };
+        if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_TRANSCRIPT) {
+            return Vec::new();
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+        let mut out: Vec<Answer> = text.lines().filter_map(|l| serde_json::from_str::<Answer>(l).ok()).map(Answer::checked).collect();
+        out.drain(..out.len().saturating_sub(MAX_ANSWERS));
+        out
+    }
+
+    fn answers_file(&self, id: Option<&str>) -> Option<PathBuf> {
+        match id {
+            Some(id) => Some(self.dir(id)?.join(ANSWERS)),
+            None => Some(self.root.join(ANSWERS)),
+        }
+    }
+
+    pub fn add_answer(&self, id: Option<&str>, a: &Answer) -> std::io::Result<()> {
+        let path = self.answers_file(id).filter(|p| p.parent().is_some_and(Path::exists)).ok_or_else(|| std::io::Error::other("the call is gone"))?;
+        let mut text = serde_json::to_string(a).map_err(std::io::Error::other)?;
+        text.push('\n');
+        OpenOptions::new().create(true).append(true).open(path)?.write_all(text.as_bytes())
+    }
+
+    /// Forgets the questions asked, and their answers.
+    pub fn clear_answers(&self, id: Option<&str>) -> std::io::Result<()> {
+        match self.answers_file(id) {
+            Some(p) if p.exists() => std::fs::remove_file(p),
+            _ => Ok(()),
+        }
     }
 
     /// Adds lines to a call's transcript.
@@ -201,9 +292,61 @@ impl CallStore {
 
 #[cfg(test)]
 mod tests {
-    use recallcraft_model::Speaker;
+    use recallcraft_model::{Speaker, Task};
 
     use super::*;
+
+    #[test]
+    fn a_call_in_short_and_its_questions_are_kept_with_it() {
+        let root = crate::temp_dir("digest");
+        let store = CallStore::new(&root);
+        let call = Call { id: "c1".into(), started_ms: 1000, ended_ms: Some(9000), ..Call::default() };
+        let d =
+            Digest { summary: "We talked.".into(), tasks: vec![Task { what: "Write".into(), at_ms: 2000, ..Task::default() }], ..Digest::default() };
+        assert!(store.save_digest("c1", &d).is_err(), "no call to keep it with");
+        store.save(&call).unwrap();
+        assert_eq!(store.digest(&call), None);
+        let before = store.stamp("c1");
+        store.save_digest("c1", &d).unwrap();
+        assert_eq!(store.digest(&call), Some(d));
+        assert_ne!(store.stamp("c1"), before);
+        std::fs::write(root.join("c1").join(DIGEST), "{nope").unwrap();
+        assert_eq!(store.digest(&call), None, "a damaged one is none");
+        // Questions: about the call, and about them all.
+        let a = |q: &str| Answer { question: q.into(), answer: "Yes.".into(), ..Answer::default() };
+        store.add_answer(Some("c1"), &a("One?")).unwrap();
+        store.add_answer(Some("c1"), &a("Two?")).unwrap();
+        store.add_answer(None, &a("All?")).unwrap();
+        assert!(store.add_answer(Some("gone"), &a("?")).is_err() && store.add_answer(Some("not an id"), &a("?")).is_err());
+        assert_eq!(store.answers(Some("c1")).iter().map(|a| a.question.as_str()).collect::<Vec<_>>(), ["One?", "Two?"]);
+        assert_eq!(store.answers(None).len(), 1);
+        assert_eq!(store.list().len(), 1, "the file of questions isn't a call");
+        store.clear_answers(Some("c1")).unwrap();
+        store.clear_answers(Some("c1")).unwrap();
+        assert!(store.answers(Some("c1")).is_empty() && !store.answers(None).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        // The service's threads each add their own to a call; none is written over.
+        let root = crate::temp_dir("update");
+        let store = CallStore::new(&root);
+        store.save(&Call { id: "c1".into(), ..Call::default() }).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..4u32 {
+                let store = &store;
+                s.spawn(move || {
+                    for k in 0..10u32 {
+                        store.update("c1", |c| c.people.push(format!("Person {}", t * 10 + k))).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(store.load("c1").unwrap().people.len(), 40);
+        assert!(store.update("none", |c| c.keep = true).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn calls_are_kept_listed_searched_and_deleted() {

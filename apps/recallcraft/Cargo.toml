@@ -15,6 +15,7 @@ recallcraft-model = { workspace = true }
 recallcraft-store = { workspace = true }
 recallcraft-audio = { workspace = true }
 recallcraft-engine = { workspace = true }
+recallcraft-assist = { workspace = true }
 recallcraft-desktop = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
 egui = { workspace = true }

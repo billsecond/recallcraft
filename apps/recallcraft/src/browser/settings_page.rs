@@ -11,7 +11,8 @@ use recallcraft_model::settings::{MAX_KEEP_DAYS, MAX_KEEP_HOURS, MIN_KEEP_HOURS,
 use recallcraft_model::{AudioExport, MicMode, RecordMode, Settings, SpeechModel, TranscriptFormat};
 use recallcraft_store::Layout;
 
-use super::Action;
+use super::helper::Models;
+use super::{Action, ask};
 use crate::update::Shared;
 
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub struct State {
     more: Option<String>,
     never: Option<String>,
     confirm: Option<Confirm>,
+    /// Ollama's models, and the port they were asked for on.
+    models: Option<(u16, Models)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,6 +61,61 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(14.0);
     ui.label(RichText::new(title).strong().size(16.0));
     ui.separator();
+}
+
+/// Summaries and questions: the switches, and which of Ollama's models writes them.
+fn assistant(ui: &mut egui::Ui, s: &mut Settings, st: &mut State) {
+    section(ui, "Summaries and questions");
+    ui.checkbox(&mut s.assistant, "Summarize calls and answer questions about them, with a language model on this computer");
+    ui.label(
+        RichText::new(
+            "The model runs in Ollama, on this computer: what was said is never sent anywhere. A model that Ollama runs on its own computers is never used.",
+        )
+        .small()
+        .weak(),
+    );
+    if !s.assistant {
+        return;
+    }
+    ui.checkbox(&mut s.summarize_calls, "Write each call's summary once it has ended (never while another call goes on)");
+    if st.models.as_ref().is_none_or(|(port, _)| *port != s.assistant_port) {
+        st.models = Some((s.assistant_port, Models::look(s.assistant_port, ui.ctx())));
+    }
+    let found = st.models.as_ref().and_then(|(_, m)| m.found());
+    let list = found.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label("Language model");
+        let latest = match list.first() {
+            Some(m) => format!("The one got last ({})", m.name),
+            None => "The one got last".to_string(),
+        };
+        let shown = if s.assistant_model.is_empty() { latest.clone() } else { s.assistant_model.clone() };
+        egui::ComboBox::from_id_salt("language-model").width(320.0).selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut s.assistant_model, String::new(), latest);
+            for m in list {
+                ui.selectable_value(&mut s.assistant_model, m.name.clone(), format!("{} ({})", m.name, recallcraft_store::size_words(m.bytes)));
+            }
+        });
+        if ui.button("Look again").clicked() {
+            st.models = None;
+        }
+    });
+    match &found {
+        None => {
+            ui.label(RichText::new("Asking Ollama…").small().weak());
+        }
+        Some(Err(why)) => ask::problem(ui, why),
+        Some(Ok(l)) if l.is_empty() => ask::problem(ui, &recallcraft_assist::Problem::NoModel(None)),
+        Some(Ok(_)) => {
+            ui.label(
+                RichText::new("A larger model writes better summaries, and takes longer and more of the graphics card's memory.").small().weak(),
+            );
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Ollama's port");
+        ui.add(egui::DragValue::new(&mut s.assistant_port).range(1..=u16::MAX));
+    });
 }
 
 fn list_text(list: &[String]) -> String {
@@ -238,6 +296,8 @@ pub fn show(
         });
         ui.label(RichText::new("Teams, Zoom, Slack, Webex, Discord, WhatsApp, Signal, Phone Link and other calling apps are known already.").small().weak());
 
+        assistant(ui, s, st);
+
         section(ui, "Replay");
         ui.horizontal(|ui| {
             ui.label("Replay goes back");
@@ -372,8 +432,9 @@ pub fn show(
         });
         ui.label(
             RichText::new(
-                "What's recorded stays on this computer, and the speech is written down here too. The only thing RecallCraft asks \
-                 the network for is whether there's a newer version (Updates, above). In many places everyone on a call has to \
+                "What's recorded stays on this computer, and the speech is written down here too, as are the summaries and answers. \
+                 The only thing RecallCraft asks the network for is whether there's a newer version (Updates, above), and a larger \
+                 speech model if you choose one. In many places everyone on a call has to \
                  agree to it being recorded; that's up to you.",
             )
             .small()

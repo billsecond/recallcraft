@@ -330,7 +330,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Wave, reader: &mut RingReader, s: &Shown)
     }
 
     // The two lanes.
-    let me = style::speaker(recallcraft_model::Speaker::Me, dark);
+    let me = style::me(dark);
     let lanes = [(rect.top() + RULER + LANE / 2.0, &w.data.mic, me, s.you), (rect.top() + RULER + LANE * 1.5, &w.data.sys, style::TEAL, s.them)];
     let half = LANE / 2.0 - 3.0;
     let col_w = width / cols as f32;

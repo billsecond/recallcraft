@@ -14,17 +14,21 @@
 //! - [`recorder`]: writes the sound into the recording, and cuts it into utterances.
 //! - [`hearer`]: hears the utterances of calls (in a program of its own, [`worker`]), tells the
 //!   others' voices apart, leaves echoes out, and writes the lines.
-//! - [`names`]: during a call, reads the meeting app's window for who's speaking and who's on
-//!   it, and names the voices after them.
+//! - [`names`]: during a call, reads the meeting app's window for who's speaking and who's on it.
+//! - [`who`]: works out who said each line, from that, the voices and the owner's word.
+//! - [`assistant`]: summarizes each call once it has ended, and answers questions about calls,
+//!   by a language model on this computer.
 //!
 //! Layer L4: no windows. Everything runs on threads of its own; [`Engine::stop`] ends them.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod assistant;
 pub mod devices;
 pub mod hearer;
 pub mod known;
 pub mod names;
 pub mod recorder;
+pub mod who;
 pub mod worker;
 
 use std::path::PathBuf;
@@ -73,6 +77,8 @@ pub struct Status {
     pub speech_model: String,
     /// A chosen speech model on its way: how far, or why it couldn't be downloaded.
     pub speech_download: String,
+    /// The call being summarized.
+    pub summarizing: String,
     /// Something the owner should know (a device that won't start).
     pub problems: Vec<String>,
     /// When this was written (ms since 1970).
@@ -194,6 +200,7 @@ impl Engine {
         let shared = Arc::new(Shared::new(settings));
         let (block_tx, block_rx) = channel();
         let (hear_tx, hear_rx) = channel();
+        let (heard_tx, heard_rx) = channel();
         let mut threads = Vec::new();
         let layout = recallcraft_store::Layout::new(&config.data_dir);
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -205,7 +212,11 @@ impl Engine {
         }
         {
             let (s, l, settings_dir, hear) = (shared.clone(), layout.clone(), config.settings_dir.clone(), config.hear);
-            threads.extend(spawn("hearer", Box::new(move || hearer::run(&s, &l, &settings_dir, hear, hear_rx))));
+            threads.extend(spawn("hearer", Box::new(move || hearer::run(&s, &l, &settings_dir, hear, hear_rx, &heard_tx))));
+        }
+        {
+            let (s, l) = (shared.clone(), layout.clone());
+            threads.extend(spawn("assistant", Box::new(move || assistant::run(&s, &l, &heard_rx))));
         }
         let (names_tx, names_rx) = channel();
         {

@@ -282,7 +282,18 @@ pub struct Settings {
     pub playback_speed: f32,
     /// Ask GitHub for a newer RecallCraft now and then (the only thing that goes to the network).
     pub check_updates: bool,
+    /// Summaries of calls and answers about them, by a language model in Ollama on this computer.
+    pub assistant: bool,
+    /// Write each call's summary once it has ended.
+    pub summarize_calls: bool,
+    /// The model by its name in Ollama; empty is the one got last.
+    pub assistant_model: String,
+    /// The port Ollama answers on (always on this computer).
+    pub assistant_port: u16,
 }
+
+/// The port Ollama answers on unless it's told otherwise.
+pub const OLLAMA_PORT: u16 = 11434;
 
 impl Default for Settings {
     fn default() -> Settings {
@@ -314,6 +325,10 @@ impl Default for Settings {
             export: ExportSettings::default(),
             playback_speed: 1.0,
             check_updates: true,
+            assistant: true,
+            summarize_calls: true,
+            assistant_model: String::new(),
+            assistant_port: OLLAMA_PORT,
         }
     }
 }
@@ -351,6 +366,10 @@ impl Settings {
         self.never_call_apps = clean_list(self.never_call_apps);
         self.data_folder = self.data_folder.trim().to_string();
         self.microphone = crate::call::clip(self.microphone.trim(), 400);
+        self.assistant_model = crate::call::clip(self.assistant_model.trim(), 200);
+        if self.assistant_port == 0 {
+            self.assistant_port = OLLAMA_PORT;
+        }
         self.export.transcripts.dedup();
         self.export.transcripts.truncate(TranscriptFormat::ALL.len());
         if self.export.name.trim().is_empty() {
@@ -395,6 +414,8 @@ mod tests {
         assert_eq!(s.more_call_apps, vec!["foo.exe"]);
         assert_eq!(s.export.name, "{date} {time} {title}");
         assert!(s.transcribe_calls, "a missing field takes its default");
+        let a = Settings::from_json(r#"{"assistant_port": 0, "assistant_model": " some:7b "}"#);
+        assert_eq!((a.assistant_port, a.assistant_model.as_str(), a.assistant), (OLLAMA_PORT, "some:7b", true));
         assert_eq!(Settings::from_json("not json"), Settings::default().checked());
         assert_eq!(Settings::from_json("{}").keep_audio_ms(), 48 * 3_600_000);
         let d = Settings { keep_calls_days: 0, ..Settings::default() };

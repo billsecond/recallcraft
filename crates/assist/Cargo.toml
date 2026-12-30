@@ -1,0 +1,18 @@
+[package]
+name = "recallcraft-assist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "A call in short, and questions about calls, by a language model running on this computer (Ollama): nothing goes to the network"
+
+[lints]
+workspace = true
+
+[dependencies]
+recallcraft-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+# Plain HTTP to this computer only (client.rs refuses anything else).
+ureq = { workspace = true }

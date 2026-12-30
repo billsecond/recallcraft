@@ -10,6 +10,7 @@ description = "Knowing when a call is on: which programs are using a microphone,
 workspace = true
 
 [dependencies]
+recallcraft-model = { workspace = true }
 log = { workspace = true }
 
 # Windows: the programs with a microphone open (WASAPI's audio sessions), every program and its

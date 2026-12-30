@@ -6,8 +6,9 @@
 //!
 //! - the microphone's utterances that were the speakers (the others heard again) aren't heard;
 //! - the computer's are told apart by voice ([`VoiceBook`]), and a voice the owner named on an
-//!   earlier call is named again ([`crate::known`]); when there are more voices than the meeting
-//!   app shows people, the closest are made one, and their lines go with them;
+//!   earlier call is noted ([`crate::known`]); when there are more voices than the meeting app
+//!   shows people, those much alike are made one, and their lines go with them; how each line
+//!   sounds is kept, for working out who said it ([`crate::who`]);
 //! - a line of yours whose words are the others' at the same time is their echo, and goes.
 //!
 //! The worker is let go when there's been no call for a while (its memory goes with it), and
@@ -15,10 +16,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use recallcraft_model::{Call, Line, Speaker, Stream, time};
+use recallcraft_model::{Call, Line, Settings, Speaker, Stream, time};
 use recallcraft_speech::echo;
 use recallcraft_speech::pack::Packed;
 use recallcraft_speech::vad::Utterance;
@@ -26,10 +27,10 @@ use recallcraft_speech::voices::{self, Analyzer, KnownVoice, VoiceBook};
 use recallcraft_store::Layout;
 use recallcraft_store::calls::CallStore;
 
-use crate::Shared;
 use crate::known::{self, CallVoice};
 use crate::recorder::ToHear;
 use crate::worker::{ChildHear, Hear, HearWith};
+use crate::{Shared, who};
 
 /// The microphone's utterance was the speakers if the computer was the louder this much of it.
 const ECHO_SHARE: f32 = 0.6;
@@ -41,6 +42,9 @@ const MAX_WAITING_S: f32 = 30.0 * 60.0;
 const REST_AFTER: Duration = Duration::from_secs(300);
 /// A voice heard for this long (10 ms steps) is compared with those the owner named.
 const RECOGNISE_AFTER: f32 = 600.0;
+/// Voices no further apart than this may be one person's, when there are more voices than people:
+/// further than that, two people on a call are as likely.
+const ALIKE: f32 = 0.04;
 
 struct Item {
     call: String,
@@ -128,7 +132,9 @@ fn waiting_s(queue: &VecDeque<Item>) -> f32 {
     queue.iter().map(|i| i.utt.seconds()).sum::<f32>().max(0.0)
 }
 
-pub fn run(shared: &Shared, layout: &Layout, settings_dir: &Path, with: HearWith, rx: Receiver<ToHear>) {
+/// Hears until told to stop. `heard` is told of each call that has ended, once everything said on
+/// it is written down.
+pub fn run(shared: &Shared, layout: &Layout, settings_dir: &Path, with: HearWith, rx: Receiver<ToHear>, heard: &Sender<String>) {
     let calls = CallStore::new(&layout.calls());
     let mut hearer = match with {
         HearWith::Program { exe, args, model, threads } => Hearer::Child(ChildHear::new(exe, args, model, threads)),
@@ -215,7 +221,7 @@ pub fn run(shared: &Shared, layout: &Layout, settings_dir: &Path, with: HearWith
             states.iter().filter(|(id, st)| st.ended_ms.is_some() && !queue.iter().any(|i| &i.call == *id)).map(|(id, _)| id.clone()).collect();
         for id in done {
             if let Some(st) = states.remove(&id) {
-                save_voices(&calls, &id, &st.book);
+                all_heard(&calls, id, &st, &s, heard);
             }
         }
         // Another speech model chosen: taken up between calls, once everything said is heard.
@@ -245,12 +251,27 @@ pub fn run(shared: &Shared, layout: &Layout, settings_dir: &Path, with: HearWith
         if shared.stopping() {
             break;
         }
-        hear_some(&mut queue, &mut states, &mut hearer, &analyzer, &calls, &known, s.separate_voices, settings_dir);
+        hear_some(&mut queue, &mut states, &mut hearer, &analyzer, &calls, &known, &s);
     }
-    for (id, st) in &states {
-        save_voices(&calls, id, &st.book);
+    // Told to stop: a call that has ended, with everything said written down, is finished all the
+    // same.
+    let s = shared.settings();
+    for (id, st) in states {
+        if st.ended_ms.is_some() && !queue.iter().any(|i| i.call == id) {
+            all_heard(&calls, id, &st, &s, heard);
+        } else {
+            save_voices(&calls, &id, &st.book);
+        }
     }
     log::info!("the hearer stopped");
+}
+
+/// A call has ended and everything said on it is written down: who said it is worked out.
+fn all_heard(calls: &CallStore, id: String, st: &CallState, s: &Settings, heard: &Sender<String>) {
+    save_voices(calls, &id, &st.book);
+    who::settle(calls, &id, &s.your_name, &[], |_| {});
+    // (Nobody listens when the service is stopping.)
+    let _ = heard.send(id);
 }
 
 fn save_voices(calls: &CallStore, id: &str, book: &VoiceBook) {
@@ -275,9 +296,9 @@ fn hear_some(
     analyzer: &Analyzer,
     calls: &CallStore,
     known: &[KnownVoice],
-    separate: bool,
-    _settings_dir: &Path,
+    settings: &Settings,
 ) {
+    let separate = settings.separate_voices;
     let Some(head) = queue.front() else { return };
     let (call_id, stream) = (head.call.clone(), head.stream);
     // The utterances of this call and stream, oldest first, as many as fit in a window.
@@ -328,6 +349,7 @@ fn hear_some(
     let Some(st) = states.get_mut(&call_id) else { return };
     let mut new_lines: Vec<Line> = Vec::new();
     let mut echoes: Vec<Line> = Vec::new();
+    let mut prints: Vec<who::Print> = Vec::new();
     for l in heard {
         let Some(placed) = packed.place(l.start, l.end) else { continue };
         let speaker = speakers.get(placed.piece).copied().unwrap_or(stream.speaker());
@@ -350,6 +372,14 @@ fn hear_some(
                 }
             }
         }
+        // How this line alone sounds: an utterance may have two people in it.
+        if stream == Stream::System
+            && separate
+            && let Some(u) = items.get(placed.piece).map(|i| &i.utt)
+        {
+            let at = |us: u64| usize::try_from(us.saturating_sub(u.start_us).saturating_mul(16) / 1000).unwrap_or(usize::MAX).min(u.samples.len());
+            prints.extend(who::print_of(analyzer, &line, u.samples.get(at(placed.start_us)..at(placed.end_us)).unwrap_or_default()));
+        }
         new_lines.push(line);
     }
     if !echoes.is_empty() {
@@ -363,6 +393,12 @@ fn hear_some(
     if !new_lines.is_empty() {
         if let Err(e) = calls.append(&call_id, &new_lines) {
             log::warn!("the transcript of {call_id}: {e}");
+        }
+        if !prints.is_empty()
+            && let Some(dir) = calls.dir(&call_id)
+            && let Err(e) = who::add_prints(&dir, &prints)
+        {
+            log::warn!("how the lines of {call_id} sound: {e}");
         }
         st.lines.extend(new_lines);
         while st.lines.len() > 200 {
@@ -385,33 +421,32 @@ fn hear_some(
                 }
             }
         }
-        if !names.is_empty()
-            && let Some(mut c) = calls.load(&call_id)
-        {
-            for (n, name) in names {
-                if !c.names.contains_key(&Speaker::Voice(n).key()) {
-                    log::info!("a voice on {call_id} is one named before");
-                    c.set_name(Speaker::Voice(n), &name);
-                }
+        if !names.is_empty() {
+            log::info!("{} voices on {call_id} are like ones named before", names.len());
+            let noted = calls.update(&call_id, |c| c.recognised.extend(names.into_iter().map(|(n, name)| (Speaker::Voice(n).key(), name))));
+            if let Err(e) = noted {
+                log::warn!("the call {call_id}: {e}");
             }
-            let _ = calls.save(&c);
         }
-        // More voices than the meeting app shows people: the closest are the same person.
-        if st.book.len() > 1
-            && let Some(mut c) = calls.load(&call_id)
-        {
-            let most = c.people.len().min(usize::from(voices::MAX_VOICES));
+        // More voices than the meeting app shows people: those much alike are the same person.
+        if st.book.len() > 1 {
             let mut merged: Vec<(u8, u8)> = Vec::new();
-            while most >= 1 && st.book.len() > most {
-                let Some((keep, gone)) = st.book.merge_closest(|k, g| may_merge(&c, k, g)) else { break };
-                merge_names(&mut c, keep, gone);
-                merged.push((keep, gone));
+            let book = &mut st.book;
+            let saved = calls.update(&call_id, |c| {
+                let (people, more) = who::others(c, &settings.your_name);
+                // Surely one other person: however unlike, it's them.
+                let within = if who::is_one_to_one(c, &settings.your_name) { f32::INFINITY } else { ALIKE };
+                while !more && !people.is_empty() && book.len() > people.len() {
+                    let Some((keep, gone)) = book.merge_closest(within, |k, g| may_merge(c, k, g)) else { break };
+                    merge_names(c, keep, gone);
+                    merged.push((keep, gone));
+                }
+            });
+            if let Err(e) = saved {
+                log::warn!("the call {call_id}: {e}");
             }
             if !merged.is_empty() {
-                log::info!("{} voices on {call_id} were the same as others: the app shows {most} people", merged.len());
-                if let Err(e) = calls.save(&c) {
-                    log::warn!("the call {call_id}: {e}");
-                }
+                log::info!("{} voices on {call_id} were the same as others", merged.len());
                 let mut all = calls.lines(&call_id);
                 if merge_lines(&mut all, &merged)
                     && let Err(e) = calls.replace_lines(&call_id, &all)
@@ -446,12 +481,19 @@ fn merge_names(call: &mut Call, keep: u8, gone: u8) {
     if let Some(name) = call.names.remove(&g)
         && !call.names.contains_key(&k)
     {
-        if call.named_by_app.contains(&g) {
-            call.named_by_app.insert(k.clone());
+        for by in [&mut call.named_by_app, &mut call.named_by_owner] {
+            if by.contains(&g) {
+                by.insert(k.clone());
+            }
         }
-        call.names.insert(k, name);
+        call.names.insert(k.clone(), name);
     }
     call.named_by_app.remove(&g);
+    call.named_by_owner.remove(&g);
+    // The number may be another voice's later: what was noted of this one goes.
+    if let Some(name) = call.recognised.remove(&g) {
+        call.recognised.entry(k).or_insert(name);
+    }
 }
 
 /// The lines of voices that went into others are theirs; whether any changed.
@@ -530,7 +572,9 @@ mod tests {
         tx.send(ToHear::CallEnded { id: "c1".into(), ended_ms: t0 + 20_000 }).unwrap();
         tx.send(ToHear::Utterance { stream: Stream::Mic, utt: utt(t0 + 30_000, 2.0), echo: 0.0 }).unwrap();
         drop(tx);
-        run(&shared, &layout, &root.join("settings"), HearWith::Here(Box::new(Fake)), rx);
+        let (heard, ended) = channel();
+        run(&shared, &layout, &root.join("settings"), HearWith::Here(Box::new(Fake)), rx, &heard);
+        assert_eq!(ended.try_iter().collect::<Vec<_>>(), ["c1"], "ended, and all of it written down");
         let lines = calls.lines("c1");
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!((lines[0].speaker, lines[0].text.as_str()), (Speaker::Me, "about 3 seconds"));
@@ -559,6 +603,11 @@ mod tests {
         assert_eq!(call.speaker_name(Speaker::Voice(2), ""), "Ann Lee");
         assert!(call.named_by_app.contains(&Speaker::Voice(2).key()));
         assert!(!call.names.contains_key(&Speaker::Voice(4).key()) && !call.named_by_app.contains(&Speaker::Voice(4).key()));
+        // A voice like one named before, too.
+        call.recognised.insert(Speaker::Voice(6).key(), "Jane Doe".into());
+        merge_names(&mut call, 3, 6);
+        assert_eq!(call.recognised.into_iter().collect::<Vec<_>>(), vec![(Speaker::Voice(3).key(), "Jane Doe".to_string())]);
+        call.recognised = BTreeMap::new();
         // Not over a name the one kept already has.
         call.set_name(Speaker::Voice(5), "Bob Ray");
         merge_names(&mut call, 2, 5);

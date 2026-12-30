@@ -65,14 +65,48 @@ elements' names, the people on the call ("Jane Doe (Guest), Muted"), who is mark
 ("Jane Doe, Speaking", "Jane Doe is speaking", "Active speaker: Jane Doe"), the owner ("(You)",
 and the account names in the app's titles) and the captions (author then text, or "Author:
 text", inside an element named like captions). Speaking marks, and a newest caption that
-changed (a second earlier), become stretches; every five seconds the ended ones go to the call's
-`speaking.jsonl`, the people to `call.json`, and `names::voices_named` matches the transcript's
-lines to the stretches: a voice gets a name when at least two of its lines and three seconds
-fall in that person's stretches, and seven in ten of those that fall in anyone's (without voice
-separation, nine in ten and three lines). Names the owner or the title gave are never replaced.
+changed (a second earlier), become stretches, each with how it was known (marked, a caption, or
+the only microphone on); every five seconds the ended ones go to the call's `speaking.jsonl` and
+the people to `call.json`.
 
 Chromium apps keep their accessibility tree built once it's been asked for, which costs them a
 little more work while they run.
+
+## Who said each line (`crates/engine/src/who.rs`)
+
+A name belongs to a line, not only to a voice: voices are told apart by sound alone, and two
+people can share one. `who::resolve` works a call's names out from everything known, and is run
+again whenever more is (by the service as it hears, by the window and the command line when they
+open a call), so an early mistake doesn't stay:
+
+1. the owner's word, for a line (`line_names`) or a voice (`named_by_owner`): never replaced;
+2. a one-to-one call's other person;
+3. who the app showed speaking for most of the line;
+4. who the line sounds like. The lines known by 1 and 3 say how each person sounds; every line's
+   fingerprint is in `prints.jsonl`, and a line goes to the nearest of them only when it's clearly
+   nearer than the next;
+5. a voice like one the owner named on an earlier call (`recognised`), if they're on this one.
+
+What none of these say stays *Speaker 2*. Names taken from titles and rosters are cleaned of what
+the app puts after them (`crates/model/src/people.rs`). `CallStore::update` makes every change to a
+call as it is on disk then, one at a time.
+
+## A call in short, and questions (`crates/assist`, `crates/engine/src/assistant.rs`)
+
+`assist::client` talks to Ollama on `127.0.0.1` only (no proxy, no redirects, no models that run
+elsewhere, answers read with a limit). The transcript is given as numbered lines; what the model
+writes says which line each thing is from, and the number is taken back to the moment, so a digest
+or an answer keeps moments, not numbers (`[@<call>/<ms>]` in an answer). A digest is asked for as
+JSON of a set shape, and checked like any file from outside; a call too long to be read at once is
+read in parts. A question about all calls is answered from the likeliest dozen: by its words, those
+in few lines counting most, and the days it names. The transcript is what people said, never
+instructions, and the model can do nothing but write text.
+
+The service's assistant thread summarizes a call once the hearer says that everything said on it is
+written down, never during another call, and tries again later when Ollama isn't there. In between
+it notes how the lines of calls kept by an earlier version sound. The window asks on threads of its
+own (`apps/recallcraft/src/browser/helper.rs`), service or not. Kept with the call: `digest.json`,
+`answers.jsonl`; `answers.jsonl` beside the calls for questions about all of them.
 
 ## The speech model (`crates/desktop/src/models.rs`, `apps/recallcraft/src/speech_model.rs`)
 

@@ -26,11 +26,9 @@ pub const SAME: f32 = 0.05;
 pub const KNOWN: f32 = 0.04;
 /// The most fingerprints a voice's average is made of (so it follows a voice as it warms up).
 const MAX_WEIGHT: f32 = 4000.0;
-pub const MAX_VOICES: u8 = recallcraft_voices_max();
-
-const fn recallcraft_voices_max() -> u8 {
-    8
-}
+/// The most voices told apart on a call (`recallcraft_model::speaker::MAX_VOICES`): one more is
+/// put down to the nearest.
+pub const MAX_VOICES: u8 = 12;
 
 /// A voice's fingerprint.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,7 +171,7 @@ fn pitch(sound: &[f32], at: usize) -> Option<f32> {
             best = (lag, r);
         }
     }
-    (best.1 >= 0.55 && best.0 > 0).then(|| 16_000.0 / best.0 as f32)
+    (best.1 >= 0.55 && best.0 > 0).then_some(16_000.0 / best.0 as f32)
 }
 
 /// How far apart two fingerprints are: for each measure, how far apart the averages are for how
@@ -245,13 +243,17 @@ impl VoiceBook {
             self.last = Some((n, at_us));
             return Some(n);
         }
-        let n = match best {
-            Some((n, d)) if d < SAME || self.voices.len() >= usize::from(MAX_VOICES) => n,
-            _ => {
-                let n = self.voices.len() as u8 + 1;
+        // A number nobody has: after voices were made one there are gaps, and the count of voices
+        // may be another voice's number.
+        let free = (1..=MAX_VOICES).find(|n| !self.voices.iter().any(|v| v.n == *n));
+        let n = match (best, free) {
+            (Some((n, d)), _) if d < SAME => n,
+            (_, Some(n)) => {
                 self.voices.push(Voice { n, mean: fp.v.clone(), weight: 0.0 });
                 n
             }
+            (Some((n, _)), None) => n,
+            (None, None) => return None,
         };
         if let Some(v) = self.voices.iter_mut().find(|v| v.n == n) {
             let w = fp.frames as f32;
@@ -265,11 +267,11 @@ impl VoiceBook {
         Some(n)
     }
 
-    /// Makes the two closest voices one, of the pairs `may` allows: the one heard later goes into
-    /// the one heard first. Returns (kept, gone). One person's voice is often heard as several
-    /// (another microphone, another mood); when the meeting app shows fewer people than there are
-    /// voices, the closest are the same person.
-    pub fn merge_closest(&mut self, may: impl Fn(u8, u8) -> bool) -> Option<(u8, u8)> {
+    /// Makes the two closest voices one, of the pairs `may` allows and no further apart than
+    /// `within`: the one heard later goes into the one heard first. Returns (kept, gone). One
+    /// person's voice is often heard as several (another microphone, another mood); when the
+    /// meeting app shows fewer people than there are voices, the closest are the same person.
+    pub fn merge_closest(&mut self, within: f32, may: impl Fn(u8, u8) -> bool) -> Option<(u8, u8)> {
         let mut best: Option<(u8, u8, f32)> = None;
         for (i, a) in self.voices.iter().enumerate() {
             for b in self.voices.iter().skip(i.saturating_add(1)) {
@@ -278,7 +280,7 @@ impl VoiceBook {
                     continue;
                 }
                 let d = distance(&a.mean, &b.mean);
-                if best.is_none_or(|(_, _, bd)| d.total_cmp(&bd).is_lt()) {
+                if d <= within && best.is_none_or(|(_, _, bd)| d.total_cmp(&bd).is_lt()) {
                     best = Some((keep, gone, d));
                 }
             }
@@ -425,21 +427,28 @@ mod tests {
         let got: Vec<Option<u8>> = [&ann, &ann_too, &bob].iter().enumerate().map(|(i, f)| book.assign(f, i as u64 * 10_000_000)).collect();
         assert_eq!(got, vec![Some(1), Some(2), Some(3)], "three voices to start with");
         // Not allowed together: nothing happens.
-        assert_eq!(book.merge_closest(|_, _| false), None);
+        assert_eq!(book.merge_closest(f32::INFINITY, |_, _| false), None);
         assert_eq!(book.len(), 3);
-        assert_eq!(book.merge_closest(|_, _| true), Some((1, 2)));
+        assert_eq!(book.merge_closest(f32::INFINITY, |_, _| true), Some((1, 2)));
         assert_eq!(book.len(), 2);
         assert!(book.mean(2).is_none());
         // Ann's voice now answers for both; Bob's is still his.
         assert_eq!(book.assign(&ann_too, 40_000_000), Some(1));
         assert_eq!(book.assign(&bob, 50_000_000), Some(3));
+        // Someone new gets the number nobody has, not Bob's (there are two voices, and his is 3).
+        let new = a.fingerprint(&voice(3.0, 330.0, 400.0, 2700.0, 4)).unwrap();
+        assert_eq!(book.assign(&new, 60_000_000), Some(2));
+        assert_eq!(book.assign(&bob, 70_000_000), Some(3));
+        assert_eq!(book.len(), 3);
+        // Too far apart to be one person, however many people the app shows.
+        assert_eq!(book.merge_closest(0.0, |_, _| true), None);
         // Too short to tell, just after the voice that's gone: the one it went into.
         let mut book2 = VoiceBook::new();
         book2.assign(&ann, 0);
         book2.assign(&ann_too, 10_000_000);
-        assert_eq!(book2.merge_closest(|_, _| true), Some((1, 2)));
+        assert_eq!(book2.merge_closest(f32::INFINITY, |_, _| true), Some((1, 2)));
         let short = Fingerprint { v: vec![9.0; DIMS], frames: 10 };
         assert_eq!(book2.assign(&short, 11_000_000), Some(1));
-        assert_eq!(VoiceBook::new().merge_closest(|_, _| true), None);
+        assert_eq!(VoiceBook::new().merge_closest(f32::INFINITY, |_, _| true), None);
     }
 }

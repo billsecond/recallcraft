@@ -98,8 +98,9 @@ fn main() -> Result<(), String> {
     let rec = std::thread::spawn(move || recorder::run(&s1, &ring, block_rx, h1));
     let (s2, l2) = (shared.clone(), layout.clone());
     let settings_dir = layout.root.join("settings");
-    let hearing =
-        std::thread::spawn(move || hearer::run(&s2, &l2, &settings_dir, HearWith::Here(Box::new(Whisper(whisper, AtomicBool::new(false)))), hear_rx));
+    let hearing = std::thread::spawn(move || {
+        hearer::run(&s2, &l2, &settings_dir, HearWith::Here(Box::new(Whisper(whisper, AtomicBool::new(false)))), hear_rx, &channel().0)
+    });
     for k in 0..total / 480 {
         let us = t0 * 1000 + k as u64 * 10_000;
         let r = k * 480..(k + 1) * 480;
@@ -112,14 +113,13 @@ fn main() -> Result<(), String> {
     drop(hear_tx);
     let _ = hearing.join();
     let took = started.elapsed().as_secs_f32();
-    let lines = calls.lines("simulated");
-    let call = calls.load("simulated").unwrap_or_default();
+    let (call, lines) = recallcraft_engine::who::open(&calls, "simulated", "Me").unwrap_or_default();
     for l in &lines {
         println!(
             "[{:>5.1} – {:>5.1}] {:<10} {}",
             (l.start_ms - t0) as f32 / 1000.0,
             (l.end_ms - t0) as f32 / 1000.0,
-            call.speaker_name(l.speaker, "Me"),
+            call.line_name(l, "Me"),
             l.text
         );
     }

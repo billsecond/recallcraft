@@ -37,6 +37,23 @@ pub fn local_stamp(ms: u64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
+fn weekday_name(d: jiff::civil::Weekday) -> &'static str {
+    match d {
+        jiff::civil::Weekday::Monday => "Monday",
+        jiff::civil::Weekday::Tuesday => "Tuesday",
+        jiff::civil::Weekday::Wednesday => "Wednesday",
+        jiff::civil::Weekday::Thursday => "Thursday",
+        jiff::civil::Weekday::Friday => "Friday",
+        jiff::civil::Weekday::Saturday => "Saturday",
+        jiff::civil::Weekday::Sunday => "Sunday",
+    }
+}
+
+/// A moment's day of the week, `Monday` (empty for one that can't be).
+pub fn weekday(ms: u64) -> &'static str {
+    zoned(ms).map(|z| weekday_name(z.weekday())).unwrap_or_default()
+}
+
 /// A day heading for the call list: Today, Yesterday, `Monday 24 November`.
 pub fn day_heading(ms: u64, now_ms: u64) -> String {
     let (Some(z), Some(now)) = (zoned(ms), zoned(now_ms)) else { return String::new() };
@@ -47,15 +64,7 @@ pub fn day_heading(ms: u64, now_ms: u64) -> String {
     if today.yesterday().is_ok_and(|y| y == d) {
         return "Yesterday".to_string();
     }
-    let day = match z.weekday() {
-        jiff::civil::Weekday::Monday => "Monday",
-        jiff::civil::Weekday::Tuesday => "Tuesday",
-        jiff::civil::Weekday::Wednesday => "Wednesday",
-        jiff::civil::Weekday::Thursday => "Thursday",
-        jiff::civil::Weekday::Friday => "Friday",
-        jiff::civil::Weekday::Saturday => "Saturday",
-        jiff::civil::Weekday::Sunday => "Sunday",
-    };
+    let day = weekday_name(z.weekday());
     const MONTHS: [&str; 12] =
         ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let month = MONTHS.get(usize::try_from(z.month()).unwrap_or(1).saturating_sub(1)).copied().unwrap_or("");

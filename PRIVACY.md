@@ -23,6 +23,16 @@ RecallCraft records sound around the clock, so it's built to keep that sound you
   them is clicked or changed. Kept, in the call's folder: the names of the people it showed on
   the call, and when it showed each one speaking. The words of its captions aren't kept. Turn it
   off with "Name them from the meeting app" (Settings › Calls).
+- **How each line sounded** is kept with the call as numbers describing the voice (no sound), so
+  who said it can be told better as more of the call is known.
+- **Summaries and answers** are written by a language model in Ollama, a program you install
+  yourself, on this computer. RecallCraft sends it the call's transcript at `http://127.0.0.1`,
+  which is this computer and can't be another: no other address can be set, no proxy is used and
+  no redirect is followed. A model Ollama runs on its own computers ("cloud") is never used, even
+  if you name it. The summary, the tasks, and your questions with their answers are kept in the
+  call's folder (questions about all calls beside them), and go when the call is deleted. Turn it
+  off in Settings › Summaries and questions; or only its writing a summary by itself. (The
+  Flatpak has no network access, not even to this computer, so it has no summaries.)
 - **Nothing of what's recorded goes to the network.** No account, no cloud, no telemetry, no
   crash reports. Sharing is you exporting a file.
 - **Two network requests: the update check, and a larger speech model if you choose one.**

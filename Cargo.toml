@@ -16,6 +16,7 @@ recallcraft-store = { path = "crates/store" }
 recallcraft-speech = { path = "crates/speech" }
 recallcraft-audio = { path = "crates/audio" }
 recallcraft-calls = { path = "crates/calls" }
+recallcraft-assist = { path = "crates/assist" }
 recallcraft-engine = { path = "crates/engine" }
 recallcraft-desktop = { path = "crates/desktop" }
 

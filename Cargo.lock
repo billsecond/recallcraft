@@ -3570,6 +3570,7 @@ dependencies = [
  "log",
  "opener",
  "pollster 0.4.0",
+ "recallcraft-assist",
  "recallcraft-audio",
  "recallcraft-desktop",
  "recallcraft-engine",
@@ -3581,6 +3582,17 @@ dependencies = [
  "tray-icon",
  "winit",
  "winresource",
+]
+
+[[package]]
+name = "recallcraft-assist"
+version = "0.6.4"
+dependencies = [
+ "log",
+ "recallcraft-model",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -3600,6 +3612,7 @@ name = "recallcraft-calls"
 version = "0.6.4"
 dependencies = [
  "log",
+ "recallcraft-model",
  "uiautomation",
  "wasapi",
  "winsafe",
@@ -3610,6 +3623,7 @@ name = "recallcraft-cli"
 version = "0.6.4"
 dependencies = [
  "log",
+ "recallcraft-assist",
  "recallcraft-calls",
  "recallcraft-desktop",
  "recallcraft-engine",
@@ -3641,6 +3655,7 @@ name = "recallcraft-engine"
 version = "0.6.4"
 dependencies = [
  "log",
+ "recallcraft-assist",
  "recallcraft-audio",
  "recallcraft-calls",
  "recallcraft-model",

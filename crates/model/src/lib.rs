@@ -6,11 +6,14 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod call;
+pub mod digest;
+pub mod people;
 pub mod settings;
 pub mod speaker;
 pub mod time;
 
-pub use call::{Call, Line, Spoken};
+pub use call::{Call, How, Line, Spoken};
+pub use digest::{Answer, Digest, Point, Task, Topic};
 pub use settings::{AudioExport, ExportSettings, MicMode, RecordMode, Settings, SpeechModel, TranscriptFormat};
 pub use speaker::{Speaker, Stream};
 

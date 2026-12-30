@@ -29,6 +29,9 @@ It runs all the time; a crash loses what was being said.
   (`crates/desktop/src/models.rs`, `apps/recallcraft/src/speech_model.rs`) from the repository's
   `speech-models` release, checked against the SHA-256 in the code. No telemetry, nothing else.
   Adding another network feature is the owner's decision.
+- **Summaries and answers stay on this computer:** `crates/assist` sends transcripts to Ollama at
+  `127.0.0.1` and nowhere else. No other host, no proxy, no redirect, and no model that Ollama
+  runs elsewhere; keep it so.
 - Nothing of what was said is logged (times, sizes, device and program names only).
 - **Never record or play sound on the owner's computer without saying so first**, and never commit
   a recording. Tests use made-up sound; `crates/engine/examples/simulate.rs` plays a call made
@@ -42,7 +45,8 @@ It runs all the time; a crash loses what was being said.
 | L2 | `speech` | Whisper (ScreenGrabCraft's), utterances, echo, packing, voices |
 | L3 | `audio` | capture (WASAPI / cpal), placing blocks in time, playback, time-stretch |
 | L3 | `calls` | calling apps, the call detector, window titles, probing Windows |
-| L4 | `engine` | the recorder, the devices loop, the hearer and its worker |
+| L3 | `assist` | a call in short and answers, by a language model in Ollama on this computer |
+| L4 | `engine` | the recorder, the devices loop, the hearer and its worker, who said what, the assistant |
 | L5 | `desktop` | paths, settings file, log, one instance, sign-in, supervisor, icon |
 | apps | `recallcraft`, `recallcraft-cli` | the service + window + worker, and the CLI |
 
@@ -52,7 +56,10 @@ It runs all the time; a crash loses what was being said.
   own playback is in it: the service is told when it plays (`--own-sound`, `--own-sound-stopped`),
   and the recorder writes that stretch of the computer's sound as silence (and the hearer leaves
   it out of the transcript). Playback always has an end, so a replay can't feed itself.
-- The window only reads what the service writes, plus the settings and owner edits to a call.
+- The window only reads what the service writes, plus the settings, owner edits to a call, and the
+  summaries and answers the owner asks for. Edits go through `CallStore::update` and `who`.
+- Who said a line is `Call::line_name` on a call opened with `engine::who::open`, not the voice's
+  name: a voice can be two people's. A line that can't be told stays unnamed; never guess.
 
 ## Assets
 Every asset is original (drawn in code, like the icon: `crates/desktop/src/icon.rs`), public domain,

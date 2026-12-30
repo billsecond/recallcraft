@@ -40,12 +40,26 @@ Speaker 2  0:13   Great. Can you walk us through what is left before the release
   taken for you.
 - **Names from the meeting app.** During a call RecallCraft reads the meeting app's window as a
   screen reader would: who's on the call, who it shows speaking, and its live captions' speakers.
-  A voice whose lines keep coming while the app shows the same person speaking is named after
-  them (*Speaker 2* becomes *Jane Doe*). Turning on the app's live captions helps.
+  A line said while the app shows Jane speaking is Jane's, and so are the lines that sound like
+  hers; a voice that can't be told stays *Speaker 2* rather than get a guessed name. Turning on
+  the app's live captions helps. Click a name to put it right: everywhere on the call, or for one
+  line (right-click it). Your word is never replaced.
   `recallcraft-cli call-window`, run during a call, shows what the app's window tells
   RecallCraft.
 - **Live transcript.** Whisper runs on your computer, in a program of its own at below-normal
   priority, only on what's said during calls. A minute of call takes about four seconds to hear.
+- **Each call in short.** Once a call has ended, RecallCraft writes what it was about, your tasks
+  and everyone else's, what was decided, what was left open, and the topics in turn. Everything
+  has the moment it's from: click it to hear what was really said. **Who spoke** shows each
+  person's part along the call. **Tasks from your calls** lists what you said you'd do on any of
+  them, to tick off.
+- **Ask.** Ask about one call ("What's still open?"), a call that's going on ("What did I miss?"),
+  or all of them ("When did we move the release?"). Answers come from the transcripts, with links
+  to the moments.
+- **By a language model on your own computer.** Summaries and answers are written by a model in
+  [Ollama](https://ollama.com), which you install yourself; nothing that was said leaves the
+  computer. RecallCraft uses the model you got last, or the one you choose (Settings › Summaries
+  and questions). Without Ollama everything else works as before.
 - **Replay.** Ctrl+Alt+R (or the tray menu) plays the last 30 seconds again at 1.5×, without
   changing the voices' pitch, and stops when it has played them. A bar at the bottom of the
   screen shows how far it has got, with a **Stop**; pressing the shortcut again, or the tray's
@@ -66,7 +80,7 @@ Nothing pops up when a call starts. There's a red dot on the tray icon while a c
 ## Privacy, and the people on your calls
 
 Everything recorded stays on this computer: there's no account, no cloud, no telemetry, and the
-speech is written down here too. The only things RecallCraft asks the network for are whether
+speech is written down here too, as are the summaries. The only things RecallCraft asks the network for are whether
 there's a newer version (Settings › Updates) and, if you choose one, a larger speech model
 (Settings › Calls); [PRIVACY.md](PRIVACY.md) says exactly what's sent. **In many places everyone on a call must agree to it being recorded.**
 That's yours to arrange. Pause recording from the tray (15 minutes, an hour, or until you resume)
@@ -100,6 +114,8 @@ recallcraft-cli calls [--json]
 recallcraft-cli transcript <call|latest> [--format text|md|srt|vtt|json]
 recallcraft-cli export <call|latest> [--audio mixed|stereo|separate|opus|none] [--transcript text,srt] [--out <folder>]
 recallcraft-cli search <words…>
+recallcraft-cli digest <call|latest> [--again] [--json]
+recallcraft-cli ask <call|latest|all> <question…>
 recallcraft-cli status
 recallcraft-cli hear <file.wav>
 ```

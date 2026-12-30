@@ -1,16 +1,21 @@
-//! The window: the calls of the last days, each with its transcript (as it's written, during a
-//! call) and its sound, to play back at any speed; everything heard in the last two days; the
-//! settings; exports.
+//! The window: the calls of the last days, each with its summary, tasks and topics, who spoke
+//! when, its transcript (as it's written, during a call) and its sound, to play back at any speed;
+//! questions about one call or all of them; the owner's tasks from every call; everything heard in
+//! the last two days; the settings; exports.
 //!
 //! It reads what the service writes (the recording, the calls, `status.json`) and writes only the
-//! settings and what the owner changes in a call (its title, names, keeping it, deleting it). It's
+//! settings, what the owner changes in a call (its title, names, tasks done, keeping it, deleting
+//! it), and what they ask the language model on this computer for (`helper`). It's
 //! started by the service (`recallcraft --window`), and tells it while it plays, so what it plays
 //! isn't written down as the others'.
 
+mod ask;
 mod call_view;
 mod everything;
 mod export_dialog;
+mod helper;
 pub mod notice;
+mod recap;
 pub mod replay_bar;
 mod settings_page;
 mod style;
@@ -24,13 +29,14 @@ use std::time::{Duration, Instant, SystemTime};
 use recallcraft_audio::playback::{Mix, Player, RingSource};
 use recallcraft_desktop::icon::{self, Look};
 use recallcraft_desktop::{instance, logging, paths, settings as prefs};
-use recallcraft_engine::Status;
+use recallcraft_engine::{Status, who};
 use recallcraft_model::{Call, Line, Settings, time};
 use recallcraft_store::Layout;
 use recallcraft_store::calls::CallStore;
 use recallcraft_store::ring::RingReader;
 
 use crate::graphics;
+use helper::{Helper, Target};
 
 pub fn run(args: &[String]) -> ExitCode {
     let settings_page = args.iter().any(|a| a == "--settings");
@@ -71,7 +77,7 @@ pub fn run(args: &[String]) -> ExitCode {
             style::setup(&cc.egui_ctx);
             let wake = cc.egui_ctx.clone();
             guard.set_waker(Box::new(move || wake.request_repaint()));
-            Ok(Box::new(Browser::new(guard, if settings_page { Page::Settings } else { Page::Start }, opening)))
+            Ok(Box::new(Browser::new(guard, if settings_page { Page::Settings } else { Page::Start }, opening, cc.egui_ctx.clone())))
         }),
     );
     match result {
@@ -88,6 +94,10 @@ pub enum Page {
     /// The live call, else the latest call, else everything.
     Start,
     Call(String),
+    /// Questions about all the calls.
+    Ask,
+    /// The owner's tasks from all the calls.
+    Tasks,
     Everything,
     Settings,
 }
@@ -118,6 +128,21 @@ pub enum Action {
     },
     DeleteCall(String),
     Open(Page),
+    /// Open a call and play it from a moment.
+    Hear {
+        call: String,
+        at_ms: u64,
+    },
+    /// Have a call's summary written.
+    Summarize(String),
+    /// Ask about a call, or (`None`) all of them.
+    Ask {
+        call: Option<String>,
+        text: String,
+    },
+    StopAsking(Target),
+    /// Forget the questions asked about a call, or (`None`) all of them.
+    ClearAnswers(Option<String>),
     Note(String),
     /// Hand these to the service (Check now, Update now).
     Tell(Vec<String>),
@@ -152,6 +177,11 @@ pub struct Browser {
     note: Option<(String, Instant)>,
     everything: everything::State,
     settings_state: settings_page::State,
+    helper: Helper,
+    ask_all: ask::AskAll,
+    tasks: ask::Tasks,
+    /// Has the window drawn again when something written elsewhere is ready.
+    wake: egui::Context,
     reader: RingReader,
     opening: graphics::Opening,
     /// Hidden in the tray (closed or minimised while the service runs).
@@ -182,7 +212,7 @@ fn quit_service() {
 }
 
 impl Browser {
-    fn new(guard: instance::Guard, page: Page, opening: graphics::Opening) -> Browser {
+    fn new(guard: instance::Guard, page: Page, opening: graphics::Opening, wake: egui::Context) -> Browser {
         let settings = prefs::load();
         let layout = Layout::new(paths::data_dir(&settings));
         Browser {
@@ -209,6 +239,10 @@ impl Browser {
             note: None,
             everything: everything::State::default(),
             settings_state: settings_page::State::default(),
+            helper: Helper::default(),
+            ask_all: ask::AskAll::default(),
+            tasks: ask::Tasks::default(),
+            wake,
             opening,
             hidden: false,
             quitting: false,
@@ -366,19 +400,12 @@ impl Browser {
                 (None, None) => Page::Everything,
             };
         }
-        if let Page::Call(id) = &self.page {
-            match self.view.as_mut() {
-                Some(v) if &v.call.id == id => v.refresh(&self.calls),
-                _ => {
-                    if let Some(p) = &self.player {
-                        p.set_playing(false);
-                    }
-                    self.view = call_view::CallView::open(&self.calls, id);
-                    if self.view.is_none() {
-                        self.page = Page::Start;
-                    }
-                }
-            }
+        let written = self.helper.tidy();
+        self.open_call(written);
+        match self.page {
+            Page::Ask => self.ask_all.refresh(&self.calls, written),
+            Page::Tasks => self.tasks.refresh(&self.calls, &self.list),
+            _ => {}
         }
         let typed = self.search.trim().to_string();
         if typed != self.searched {
@@ -386,13 +413,33 @@ impl Browser {
                 self.found = None;
                 self.searched = typed;
             } else if self.search_at.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
-                self.found = Some(self.calls.search(&typed));
+                // With who said each line as the call's own page has it.
+                let named = |c: Call| who::open(&self.calls, &c.id, &self.settings.your_name).map_or(c, |(c, _)| c);
+                self.found = Some(self.calls.search(&typed).into_iter().map(|(c, hits)| (named(c), hits)).collect());
                 self.searched = typed;
             }
             self.search_at = Some(Instant::now());
         }
         if self.note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
             self.note = None;
+        }
+    }
+
+    /// Opens the page's call, or reads what's new of it (at once, when `now`). What's playing
+    /// stops when another call is opened.
+    fn open_call(&mut self, now: bool) {
+        let Page::Call(id) = &self.page else { return };
+        match self.view.as_mut() {
+            Some(v) if &v.call.id == id => v.refresh(&self.calls, &self.settings.your_name, now),
+            _ => {
+                if let Some(p) = &self.player {
+                    p.set_playing(false);
+                }
+                self.view = call_view::CallView::open(&self.calls, id, &self.settings);
+                if self.view.is_none() {
+                    self.page = Page::Start;
+                }
+            }
         }
     }
 
@@ -451,7 +498,30 @@ impl Browser {
                 self.export = Some(export_dialog::Dialog::new(call, lines, from_ms, to_ms, &self.settings));
             }
             Action::DeleteCall(id) => self.confirm = Some(Confirm::DeleteCall(id)),
-            Action::Open(p) => self.page = p,
+            Action::Open(p) => {
+                self.page = p;
+                self.open_call(false);
+            }
+            Action::Hear { call, at_ms } => {
+                // Opened first: opening a call stops what's playing.
+                self.page = Page::Call(call.clone());
+                self.open_call(false);
+                if let Some(v) = self.view.as_mut().filter(|v| v.call.id == call) {
+                    v.tab = call_view::Tab::Transcript;
+                    let play = v.hear(at_ms);
+                    self.act(play);
+                }
+            }
+            Action::Summarize(id) => self.helper.start(Target::Summary(id), "", &self.layout.calls(), &self.settings, &self.wake),
+            Action::Ask { call, text } => self.helper.start(Target::Questions(call), &text, &self.layout.calls(), &self.settings, &self.wake),
+            Action::StopAsking(t) => self.helper.stop(&t),
+            Action::ClearAnswers(call) => {
+                if let Err(e) = self.calls.clear_answers(call.as_deref()) {
+                    self.note(format!("Couldn't clear them: {e}"));
+                }
+                self.ask_all.refresh(&self.calls, true);
+                self.open_call(true);
+            }
             Action::Note(n) => self.note(n),
             Action::Tell(args) => {
                 std::thread::spawn(move || {
@@ -575,20 +645,27 @@ impl Browser {
                         out.push(Action::Open(Page::Call(call.id.clone())));
                     }
                     for h in hits.iter().take(3) {
-                        let who = call.speaker_name(h.speaker, &self.settings.your_name);
+                        let who = call.line_name(h, &self.settings.your_name);
                         let r = ui.add(
                             egui::Label::new(egui::RichText::new(format!("  {who}: {}", h.text)).small().weak())
                                 .truncate()
                                 .sense(egui::Sense::click()),
                         );
                         if r.clicked() {
-                            out.push(Action::Open(Page::Call(call.id.clone())));
-                            out.push(Action::Play { at_ms: h.start_ms, end_ms: None, live: false });
+                            out.push(Action::Hear { call: call.id.clone(), at_ms: h.start_ms });
                         }
                     }
                     ui.separator();
                 }
                 return;
+            }
+            if self.settings.assistant {
+                if ui.selectable_label(self.page == Page::Ask, "💬  Ask about your calls").clicked() {
+                    out.push(Action::Open(Page::Ask));
+                }
+                if ui.selectable_label(self.page == Page::Tasks, "✔  Tasks from your calls").clicked() {
+                    out.push(Action::Open(Page::Tasks));
+                }
             }
             if ui.selectable_label(self.page == Page::Everything, format!("🕘  Everything, last {} hours", self.settings.keep_audio_hours)).clicked()
             {
@@ -731,18 +808,21 @@ impl eframe::App for Browser {
                 Page::Everything => {
                     actions.extend(everything::show(ui, &mut self.everything, &mut self.reader, &self.settings, &self.list, self.player.as_ref()));
                 }
+                Page::Ask => actions.extend(self.ask_all.show(ui, &self.list, &self.settings, &self.helper)),
+                Page::Tasks => actions.extend(self.tasks.show(ui, &self.calls)),
                 Page::Call(_) | Page::Start => {
                     if let Some(v) = self.view.as_mut() {
                         let settings_dir = paths::settings_dir().unwrap_or_else(|| PathBuf::from("."));
-                        actions.extend(call_view::show(
-                            ui,
-                            v,
-                            self.player.as_ref(),
-                            &mut self.settings,
-                            &self.calls,
-                            &mut self.reader,
-                            &settings_dir,
-                        ));
+                        let mut with = call_view::With {
+                            player: self.player.as_ref(),
+                            settings: &mut self.settings,
+                            calls: &self.calls,
+                            reader: &mut self.reader,
+                            settings_dir: &settings_dir,
+                            helper: &self.helper,
+                            summarizing: self.status.as_ref().map_or("", |s| s.summarizing.as_str()),
+                        };
+                        actions.extend(call_view::show(ui, v, &mut with));
                     } else {
                         ui.label("Nothing to show yet.");
                     }

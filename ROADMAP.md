@@ -25,6 +25,17 @@
       MSI or portable zip downloaded, checked against the release's checksums and installed on
       Update now, from a notice, the tray or Settings
 
+## M6 — looking back on a call
+
+- [x] Who said what, line by line: from who the app showed speaking, how each line sounds, and the
+      owner's word, worked out again as more is known; unsure lines stay unnamed
+- [x] Putting a name right for the whole call or for one line
+- [x] A call in short (summary, tasks, decisions, open questions, topics) by a language model on
+      this computer, each thing with its moment; who spoke when
+- [x] Questions about a call, a live one, or all of them; tasks from every call
+- [ ] The summary in an export
+- [ ] Summaries of every earlier call in one go
+
 ## M1 — next
 
 - [ ] An installer (MSI, per user), with the model beside the program; a Start menu entry
@@ -53,4 +64,3 @@
 - [ ] macOS: the computer's sound (ScreenCaptureKit audio), calls by the microphone in use
 - [ ] Linux: the computer's sound (PipeWire monitor), calls by the microphone in use
 - [ ] Other languages (the multilingual Whisper models need the language told)
-- [ ] Summaries of a call, on this computer
